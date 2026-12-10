@@ -4396,3 +4396,66 @@ async fn set_status_takes_id_or_ids_over_http() {
     server.shutdown().await;
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// SPOKE-1134: setting a refinement says what the next level needs.
+#[tokio::test]
+async fn refinement_hint_after_update_over_http() {
+    let dir = temp_dir("refine-hint");
+    let server = start(&dir.join("spokes.db")).await;
+    let mcp = Mcp::new(server.addr);
+    mcp.ok(
+        "add",
+        json!({"title": "Work", "kind": "area", "children": [{"title": "Thing"}]}),
+    )
+    .await;
+    let out = mcp
+        .ok("update", json!({"id": "SPOKE-3", "refinement": "idea"}))
+        .await;
+    assert_eq!(
+        out,
+        "Updated SPOKE-3 Thing: refinement none -> idea\nNext: brainstormed means options explored; explore them in notes, then set refinement brainstormed."
+    );
+    for (value, needle) in [
+        ("brainstormed", "understood means what is wanted is clear"),
+        ("understood", "planned means ordered steps"),
+        ("planned", "ready means an agent can claim it"),
+    ] {
+        let out = mcp
+            .ok("update", json!({"id": "SPOKE-3", "refinement": value}))
+            .await;
+        let last = out.lines().last().unwrap();
+        assert!(last.starts_with("Next: ") && last.contains(needle), "{out}");
+        assert_eq!(out.matches("Next: ").count(), 1, "{out}");
+    }
+    // Silent at ready, when cleared, and on a finished node.
+    let out = mcp
+        .ok("update", json!({"id": "SPOKE-3", "refinement": "ready"}))
+        .await;
+    assert!(!out.contains("Next: "), "{out}");
+    let out = mcp
+        .ok("update", json!({"id": "SPOKE-3", "refinement": ""}))
+        .await;
+    assert!(!out.contains("Next: "), "{out}");
+    mcp.ok("set_status", json!({"id": "SPOKE-3", "status": "done"}))
+        .await;
+    let out = mcp
+        .ok("update", json!({"id": "SPOKE-3", "refinement": "idea"}))
+        .await;
+    assert!(!out.contains("Next: "), "{out}");
+    server.shutdown().await;
+
+    // SPOKES_HINTS=0 turns it off.
+    let off = start_with(&dir.join("off.db"), chrono_tz::UTC, false).await;
+    let mcp = Mcp::new(off.addr);
+    mcp.ok(
+        "add",
+        json!({"title": "Work", "kind": "area", "children": [{"title": "Thing"}]}),
+    )
+    .await;
+    let out = mcp
+        .ok("update", json!({"id": "SPOKE-3", "refinement": "idea"}))
+        .await;
+    assert_eq!(out, "Updated SPOKE-3 Thing: refinement none -> idea");
+    off.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}

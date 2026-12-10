@@ -311,6 +311,12 @@ pub fn update(conn: &mut Connection, args: UpdateArgs) -> ToolResult {
         source_len,
     };
     let mut reply = format!("Updated {id} {}: {}", after.title, diff.describe());
+    if matches!(&args.refinement, Some(r) if !r.trim().is_empty())
+        && let Some(line) = crate::hints::hint(&crate::hints::Action::Refined { node: &after })
+    {
+        reply.push('\n');
+        reply.push_str(&line);
+    }
     if args.notes_append.is_some() {
         let held_above = agent.as_deref().is_some_and(|a| {
             ancestors(&tx, id).is_ok_and(|up| {
@@ -704,7 +710,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             out,
-            "Updated SPOKE-2 Task: type none -> bug; refinement none -> planned"
+            "Updated SPOKE-2 Task: type none -> bug; refinement none -> planned\nNext: ready means an agent can claim it and start."
         );
         assert_eq!(ts(&conn), (Some("bug".into()), Some("planned".into())));
         up(

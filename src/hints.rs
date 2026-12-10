@@ -13,7 +13,7 @@
 
 use std::cell::Cell;
 
-use crate::model::{Kind, Node, NodeId, ROOT_ID, Status, id_ranges};
+use crate::model::{Kind, Node, NodeId, ROOT_ID, Refinement, Status, id_ranges};
 
 thread_local! {
     /// Whether [`hint`] makes hints on this thread. On unless [`with_enabled`] says off.
@@ -88,6 +88,8 @@ pub enum Action<'a> {
     Answered { node: &'a Node },
     /// `move` changed the children of these parents (the old one and/or the new one).
     Moved { parents: &'a [Reordered<'a>] },
+    /// `update` set the refinement of `node` (read after the update) to a value (SPOKE-1134).
+    Refined { node: &'a Node },
     /// `search` listed work by state, holder or idle time (SPOKE-1029). `stalled`: a line
     /// shown is a claim that ran out. `children_done`: it listed parents left open.
     Listed { stalled: bool, children_done: bool },
@@ -179,6 +181,7 @@ pub fn hint(action: &Action<'_>) -> Option<String> {
             format!("Claim {} before continuing the work.", node.id)
         }
         Action::Moved { parents } => moved(parents)?,
+        Action::Refined { node } => refined(node)?,
         Action::Listed {
             stalled,
             children_done,
@@ -191,6 +194,24 @@ pub fn hint(action: &Action<'_>) -> Option<String> {
         }
     };
     Some(format!("{PREFIX}{text}"))
+}
+
+/// After setting a refinement: what the next level up needs. Silent at ready (nothing is
+/// left to refine) and on finished nodes.
+fn refined(node: &Node) -> Option<String> {
+    if node.status.is_closed() {
+        return None;
+    }
+    Some(
+        match node.refinement? {
+            Refinement::Idea => "brainstormed means options explored; explore them in notes, then set refinement brainstormed.",
+            Refinement::Brainstormed => "understood means what is wanted is clear and played back to the user.",
+            Refinement::Understood => "planned means ordered steps with a done-when each: add them as children (ordered: true).",
+            Refinement::Planned => "ready means an agent can claim it and start.",
+            Refinement::Ready => return None,
+        }
+        .to_string(),
+    )
 }
 
 /// A move matters when it changes which step of an ordered task comes next, or takes the
@@ -795,6 +816,30 @@ mod tests {
             Some(
                 "Next: All steps of SPOKE-3 Plan are done. If it is finished too, mark it done with set_status. The next step of SPOKE-2 Plan is now SPOKE-5 Five."
             )
+        );
+    }
+
+    #[test]
+    fn refinement_names_what_the_next_level_needs() {
+        let mut n = node(5, "Thing");
+        n.refinement = Some(Refinement::Idea);
+        let line = hint(&Action::Refined { node: &n }).unwrap();
+        assert!(line.starts_with("Next: brainstormed means"), "{line}");
+        n.refinement = Some(Refinement::Planned);
+        let line = hint(&Action::Refined { node: &n }).unwrap();
+        assert!(line.contains("ready means"), "{line}");
+        n.refinement = Some(Refinement::Ready);
+        assert_eq!(hint(&Action::Refined { node: &n }), None);
+        n.refinement = Some(Refinement::Idea);
+        n.status = Status::Done;
+        assert_eq!(hint(&Action::Refined { node: &n }), None);
+        n.status = Status::Open;
+        n.refinement = None;
+        assert_eq!(hint(&Action::Refined { node: &n }), None);
+        n.refinement = Some(Refinement::Idea);
+        assert_eq!(
+            with_enabled(false, || hint(&Action::Refined { node: &n })),
+            None
         );
     }
 

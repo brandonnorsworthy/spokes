@@ -79,7 +79,7 @@ HINTS
   so you claim the subtask you are working on too, or the user's own words to read; on a refused claim,
   where to find other work. After other writes: on add, the first step of a plan, a node placed ahead of the next step, a task left under the
   root, tasks without aliases and a missing agent label; on release with nothing written down, a hand-off note to add; on ask
-  and answer, the call that comes next; on move, a changed next step or a parent left finished; on
+  and answer, the call that comes next; on move, a changed next step or a parent left finished; on update of refinement, what the next level needs (not at ready); on
   a search by state, how to take over a stalled task or close a finished parent. It appears
   only when the state calls for it. Follow it unless you know better; it never repeats what you just
   did.
