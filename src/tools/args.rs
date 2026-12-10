@@ -35,6 +35,12 @@ pub struct NodeSpec {
     pub refinement: Option<String>,
     /// true to track it: the user follows this node (usually an epic) and spokes-view lists it with its progress. Changes nothing about status, priority, focus or next.
     pub tracked: Option<bool>,
+    /// Existing nodes this one waits on, e.g. ["SPOKE-39"]. While one is unfinished this node is blocked: next skips it and it cannot be marked done.
+    #[schemars(with = "Option<Vec<String>>")]
+    pub blocked_by: Option<Vec<IdArg>>,
+    /// Existing nodes this one is plainly connected to (no ordering), e.g. ["SPOKE-12"].
+    #[schemars(with = "Option<Vec<String>>")]
+    pub related: Option<Vec<IdArg>>,
     /// Longer body: plan, research, links. Never shown in listings.
     pub notes: Option<String>,
     /// The user's own words that led to this node, pasted exactly as typed (no summary, no edits). Kept apart from notes so the original idea can always be recovered. Set once; it can only be appended to later.
@@ -151,6 +157,18 @@ pub struct UpdateArgs {
     pub refinement: Option<String>,
     /// true tracks it (the user follows it; spokes-view lists it with its progress), false stops tracking. Changes nothing about status, priority, focus or next.
     pub tracked: Option<bool>,
+    /// Add "blocked by" links: this node waits on each of these (ids, e.g. ["SPOKE-39"]) until they are done or dropped. A link to itself, an unknown id or a cycle is refused.
+    #[schemars(with = "Option<Vec<String>>")]
+    pub blocked_by: Option<Vec<IdArg>>,
+    /// Add "blocks" links: each of these ids waits on this node.
+    #[schemars(with = "Option<Vec<String>>")]
+    pub blocks: Option<Vec<IdArg>>,
+    /// Add "related" links (plain connections, no ordering) to these ids.
+    #[schemars(with = "Option<Vec<String>>")]
+    pub related: Option<Vec<IdArg>>,
+    /// Remove every link of any type between this node and each of these ids. The link stays in the history.
+    #[schemars(with = "Option<Vec<String>>")]
+    pub unlink: Option<Vec<IdArg>>,
     /// Replaces the whole notes body; "" clears it. The old body is kept in the event log, but agents should not rely on that. To add to it, use notes_append instead.
     pub notes: Option<String>,
     /// Text appended to the end of the notes (e.g. what you did, findings). The server puts a header line above it, `-- 2026-12-09 14:05 your-agent --`, so do not type dates or your label.
@@ -211,7 +229,7 @@ pub struct SearchArgs {
     pub refinement: Option<String>,
     /// true = only tracked nodes (with an empty query, every tracked node).
     pub tracked: Option<bool>,
-    /// Only unfinished tasks in this state: "stalled" (the claim ran out), "claimed" (live claim), "in_progress" (both), "waiting" (on the user), "open" (nobody holds it), "children_done" (nothing open beneath it, a subtask done, itself unfinished) or "under_closed" (unfinished under a done or dropped task).
+    /// Only unfinished tasks in this state: "stalled" (the claim ran out), "claimed" (live claim), "in_progress" (both), "waiting" (on the user), "open" (nobody holds it), "children_done" (nothing open beneath it, a subtask done, itself unfinished), "under_closed" (unfinished under a done or dropped task) or "blocked" (waiting on an unfinished blocker, its own or a parent's).
     #[serde(alias = "status")]
     pub state: Option<String>,
     /// Only tasks this agent label holds: claimed, stalled or waiting.

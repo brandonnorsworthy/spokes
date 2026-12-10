@@ -82,6 +82,24 @@ const STEPS: &[Step] = &[
     // keyed by field name; NULL on older rows and on events that overwrite nothing. A 0.38.x
     // server refuses a database at this version, so a rollback restores a backup.
     Step::Sql("ALTER TABLE events ADD COLUMN before TEXT"),
+    // 8: links between nodes (SPOKE-209, SPOKE-236). `blocks` from B to A means B blocks A;
+    // `related` is stored once, from the node the call was made on. Removing a link sets
+    // removed_at (nothing is deleted). A 0.40.x server refuses a database at this version, so a
+    // rollback restores a backup.
+    Step::Sql(
+        "CREATE TABLE links (
+       id         INTEGER PRIMARY KEY AUTOINCREMENT,
+       from_id    INTEGER NOT NULL REFERENCES nodes(id),
+       to_id      INTEGER NOT NULL REFERENCES nodes(id),
+       type       TEXT NOT NULL CHECK (type IN ('blocks','related')),
+       created_at TEXT NOT NULL,
+       agent      TEXT,
+       removed_at TEXT,
+       removed_by TEXT
+     );
+     CREATE INDEX links_from ON links(from_id);
+     CREATE INDEX links_to   ON links(to_id);",
+    ),
 ];
 
 fn search_index(tx: &Transaction<'_>) -> rusqlite::Result<()> {
@@ -277,5 +295,43 @@ mod tests {
             })
             .unwrap();
         assert_eq!(row, ("title".to_string(), None));
+    }
+
+    /// A schema-7 database gains an empty `links` table and keeps every row.
+    #[test]
+    fn step_eight_adds_links_and_keeps_rows() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        apply_to(&mut conn, 7).unwrap();
+        conn.execute_batch(
+            "INSERT INTO nodes (id, parent_id, position, kind, title, created_at, updated_at, touched_at)
+             VALUES (1, NULL, 'a', 'area', 'To do', 't', 't', 't'),
+                    (2, 1, 'a', 'task', 'A', 't', 't', 't'),
+                    (3, 1, 'b', 'task', 'B', 't', 't', 't');
+             INSERT INTO events (node_id, at, type, detail) VALUES (2, 't', 'created', 'A');",
+        )
+        .unwrap();
+        apply(&mut conn).unwrap();
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, latest());
+        assert!(version >= 8);
+        let rows = |table: &str| -> i64 {
+            conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!((rows("nodes"), rows("events"), rows("links")), (3, 1, 0));
+        conn.execute(
+            "INSERT INTO links (from_id, to_id, type, created_at) VALUES (3, 2, 'blocks', 't')",
+            [],
+        )
+        .unwrap();
+        assert!(
+            conn.execute(
+                "INSERT INTO links (from_id, to_id, type, created_at) VALUES (3, 2, 'nonsense', 't')",
+                [],
+            )
+            .is_err()
+        );
     }
 }

@@ -55,7 +55,8 @@ On connect the server sends short instructions. If a state or field is unclear, 
 - **Ordered parents.** `ordered: true` makes children sequential steps. Only the first unfinished step is actionable (`<- next` in `get`). Later steps stay out of `next`.
 - **Position means rank.** Under an unordered parent, sibling order ranks work within a priority level. Move a task up to rank it higher.
 - **Priority** `1` (highest) to `4`, inherited downward. **Focus** is a separate short global ranked list (about 10).
-- **Derived flags** in listings: `+notes` (has a body), `+source` (has the user's words), `unplanned` (open task, no children, no notes), `(2/5)` progress, `tracked`, `repeats`, `deferred until`, `due` / `overdue`, `stalled`.
+- **Links.** A task can be `blocked_by` other nodes anywhere in the tree (`update blocked_by: [ids]`, or `blocks: [ids]` from the other side); `related: [ids]` is a plain connection. While a blocker is unfinished, or a parent above is blocked, the task shows `blocked`, `next` skips it, and `set_status done` on it is refused (`dropped` is allowed). `get` prints `Blocked by:`, `Blocks:` and `Related:` lines. `update unlink: [ids]` removes links (the history keeps them).
+- **Derived flags** in listings: `+notes` (has a body), `+source` (has the user's words), `unplanned` (open task, no children, no notes), `(2/5)` progress, `tracked`, `repeats`, `deferred until`, `due` / `overdue`, `stalled`, `blocked`.
 
 ## 3. Rules that never bend
 
@@ -91,8 +92,8 @@ All replies are plain text. Arguments are JSON. `agent` is optional on writes ex
 
 | Tool | Use it for | Key arguments |
 | --- | --- | --- |
-| `next` | "What should I do?" A ranked queue in sections: NEEDS YOU (questions, stalled claims, answered), FOCUS, DUE SOON, UP NEXT (by level, then tree order), STALE (≤3 items untouched 30+ days). With nothing to list it says what hides work (claimed by others, deferred with the earliest date, waiting, filtered out) or that nothing is unfinished | `scope`, `limit` (default 5), `type`, `refinement` |
-| `get` | One node: header, path (last 3 ancestors with ids, titles over 40 chars cut; `full_paths` shows all uncut), a who-and-when line (created, last claim, done with time since first claim), who holds it, an outline of children | `id` (omit for root), `depth` (1–10, default 1), `notes`, `history` (last 10 events), `full_paths`, `offset` (next page of a long outline; notes and history print on the first page only) |
+| `next` | "What should I do?" A ranked queue in sections: NEEDS YOU (questions, stalled claims, answered), FOCUS, DUE SOON, UP NEXT (by level, then tree order), STALE (≤3 items untouched 30+ days). With nothing to list it says what hides work (claimed by others, waiting, blocked, deferred with the earliest date, filtered out) or that nothing is unfinished | `scope`, `limit` (default 5), `type`, `refinement` |
+| `get` | One node: header, path (last 3 ancestors with ids, titles over 40 chars cut; `full_paths` shows all uncut), a who-and-when line (created, last claim, done with time since first claim), who holds it, `Blocked by:` / `Blocks:` / `Related:` lines (status after each, at most 5 each, `Blocked by 2 of 3 still open:` for a gate), an outline of children | `id` (omit for root), `depth` (1–10, default 1), `notes`, `history` (last 10 events), `full_paths`, `offset` (next page of a long outline; notes and history print on the first page only) |
 | `search` | Find nodes by keywords, or list leftover work by state | `query`, `scope`, `include_done`, `limit` (default 10, max 50), `offset`, `match` (`best`/`any`/`all`), `type`, `refinement`, `tracked`, `state`, `claimed_by`, `untouched_days`, `full_paths` |
 | `recent` | The newest nodes ("the one I just added") | `scope`, `include_done`, `limit` (default 10, max 50) |
 | `guide` | One page explaining every field and state | none |
@@ -101,9 +102,9 @@ All replies are plain text. Arguments are JSON. `agent` is optional on writes ex
 
 | Tool | Use it for | Key arguments |
 | --- | --- | --- |
-| `add` | One node, a whole nested plan (≤200 nodes, depth ≤8, one transaction), or several children under an existing node (pass `parent` + `children`, no `title`) | `title`, `parent` (default root), `before`/`after` (sibling id), `kind`, `ordered`, `priority` (1 urgent, 2 high, 3 normal, 4 low, or the word), `due`, `defer_until`, `aliases` (2–5), `recur`, `type`, `refinement`, `tracked`, `notes`, `source`, `children[]`, `agent` |
-| `update` | Change fields; the reply lists each change as `old -> new` | `id`, `title`, `kind`, `ordered`, `priority` (1 urgent, 2 high, 3 normal, 4 low, or the word; `0` clears), `due`/`defer_until` (`""` clears), `aliases` (`[]` clears), `recur` (`""` stops), `type`/`refinement` (`""` clears), `tracked`, `notes` (replace!), `notes_append`, `source_append`, `agent` |
-| `set_status` | `done`, `dropped` or `open` on several ids at once; each reply line shows the move (`SPOKE-12 open -> done  Title`). A repeating task marked done comes back with its next due date | `id` or `ids[]`, `status`, `agent` |
+| `add` | One node, a whole nested plan (≤200 nodes, depth ≤8, one transaction), or several children under an existing node (pass `parent` + `children`, no `title`) | `title`, `parent` (default root), `before`/`after` (sibling id), `kind`, `ordered`, `priority` (1 urgent, 2 high, 3 normal, 4 low, or the word), `due`, `defer_until`, `aliases` (2–5), `recur`, `type`, `refinement`, `tracked`, `blocked_by[]`, `related[]` (existing ids), `notes`, `source`, `children[]`, `agent` |
+| `update` | Change fields; the reply lists each change as `old -> new` | `id`, `title`, `kind`, `ordered`, `priority` (1 urgent, 2 high, 3 normal, 4 low, or the word; `0` clears), `due`/`defer_until` (`""` clears), `aliases` (`[]` clears), `recur` (`""` stops), `type`/`refinement` (`""` clears), `tracked`, `notes` (replace!), `notes_append`, `source_append`, `blocked_by[]`, `blocks[]`, `related[]` (ids; a self-link, unknown id or cycle is refused), `unlink[]` (ids; removes every link to each), `agent` |
+| `set_status` | `done`, `dropped` or `open` on several ids at once; each reply line shows the move (`SPOKE-12 open -> done  Title`). A repeating task marked done comes back with its next due date. `done` on a task with an unfinished blocker is refused; closing a blocker adds `Next: Unblocks SPOKE-230 ... (now actionable)` | `id` or `ids[]`, `status`, `agent` |
 | `move` | Reparent and/or reorder; the id and subtree come along; the reply names where it came from and went | `id`, `parent`, `before`/`after`, `agent` |
 | `focus` | Put a node on the global focus list, rerank it, or take it off | `id`, `rank` (1 = top), `before`/`after`, `remove`, `agent` |
 
@@ -218,7 +219,7 @@ Next: To take over a stalled task, claim it and read its notes (get notes: true)
 - **A number or `SPOKE-958` in the query** puts that node first, even if it's closed.
 - **Ranking:** rarer words count more; title beats aliases beats notes. `match: "best"` (default) drops much weaker matches and says how many. Use `"any"` to see them all, `"all"` to require every word. `(matched 2 of 3: a, b)` tells you which words hit.
 - **Each result shows its path with ids**, so you can `add` under a parent straight from the results.
-- **Leftover work** that `next` hides: leave `query` empty and pass `state` (`stalled`, `claimed`, `in_progress`, `waiting`, `open`, `children_done`, `under_closed`), `claimed_by`, or `untouched_days`.
+- **Leftover work** that `next` hides: leave `query` empty and pass `state` (`stalled`, `claimed`, `in_progress`, `waiting`, `open`, `children_done`, `under_closed`, `blocked`), `claimed_by`, or `untouched_days`.
 - Page with `offset` when the footer says `Pass offset: N`.
 
 ## 8. Writing good entries
@@ -227,8 +228,9 @@ Next: To take over a stalled task, claim it and read its notes (get notes: true)
 - **Aliases:** always give 2–5: synonyms, abbreviations, what you'd call it out loud. They're how the next agent finds it.
 - **Source:** whenever a human message started the node, pass the message **exactly as typed** in `source` (not a summary, not edited). For a later message about the same node, `update source_append`. Nodes you invent yourself (plan steps) have no source.
 - **Notes:** the plan, findings, links, what you tried and why it failed. Append; don't rewrite history.
-- **Place it:** search for the best parent. Don't leave tasks at the root. If two parents are equally plausible, ask the user.
+- **Place it:** search for the area or project it belongs under before you add, and pass it as `parent`; a node added at the root is rarely moved later. Don't leave tasks at the root. If two parents are equally plausible, ask the user.
 - **Plans:** one `add` with nested `children` and `ordered: true`. Use `before`/`after` to insert a step.
+- **Break work into subtasks:** a request with more than one step becomes a parent task with child tasks (one `add`, nested `children`), not one long description. Short titles; the detail goes in `notes`. A task waiting on another elsewhere in the tree gets `blocked_by`; plain connections get `related`.
 - **Spikes** end in a written answer: `notes_append` the findings, then `set_status done`. Add any follow-up work as new nodes.
 - **Tracking:** when the user says "track SPOKE-n", `update tracked: true`. It changes nothing else; Spokes View lists tracked nodes with progress.
 - Set `type`/`refinement` only when you know them.

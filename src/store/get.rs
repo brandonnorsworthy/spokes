@@ -57,6 +57,7 @@ pub fn get(conn: &Connection, args: GetArgs, tz: Tz) -> ToolResult {
     if let Some(line) = life_line(conn, &node, tz)? {
         out.push(line);
     }
+    out.extend(super::links::get_lines(conn, id)?);
     if let Some(line) = claim_line(&node, tz) {
         out.push(line);
     }

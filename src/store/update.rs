@@ -9,7 +9,7 @@ use super::add::{
     clean_recur_change, clean_source, clean_title, clean_updated, recur_step_error,
 };
 use super::{
-    ToolResult, ancestors, children, clean_agent, db_err, log_event_before, refuse_stage,
+    ToolResult, ancestors, children, clean_agent, db_err, links, log_event_before, refuse_stage,
     renew_leases, require, touch,
 };
 use crate::db::now;
@@ -119,6 +119,12 @@ pub fn update(conn: &mut Connection, args: UpdateArgs, tz: Tz) -> ToolResult {
     if args.source_append.is_some() && source_append.is_none() {
         return Err("source_append is empty. Pass the user's words to add.".to_string());
     }
+    let link_spec = links::Spec {
+        blocked_by: links::parse_ids("blocked_by", args.blocked_by.as_deref())?,
+        blocks: links::parse_ids("blocks", args.blocks.as_deref())?,
+        related: links::parse_ids("related", args.related.as_deref())?,
+        unlink: links::parse_ids("unlink", args.unlink.as_deref())?,
+    };
 
     // Column assignments, validated before anything is written.
     let mut sets: Vec<(&str, Value)> = Vec::new();
@@ -211,9 +217,10 @@ pub fn update(conn: &mut Connection, args: UpdateArgs, tz: Tz) -> ToolResult {
         && replace_notes.is_none()
         && append.is_none()
         && source_append.is_none()
+        && link_spec.is_empty()
     {
         return Err(
-            "nothing to update. Pass at least one field (title, kind, type, refinement, tracked, ordered, priority, due, defer_until, aliases, recur, notes, notes_append, source_append). To change status use set_status; to reparent use move."
+            "nothing to update. Pass at least one field (title, kind, type, refinement, tracked, ordered, priority, due, defer_until, aliases, recur, notes, notes_append, source_append, blocked_by, blocks, related, unlink). To change status use set_status; to reparent use move."
                 .to_string(),
         );
     }
@@ -262,6 +269,7 @@ pub fn update(conn: &mut Connection, args: UpdateArgs, tz: Tz) -> ToolResult {
         .map(|n| n.as_ref().map_or(0, |b| b.chars().count()));
 
     let now = now();
+    let link_parts = links::apply(&tx, id, &link_spec, agent.as_deref(), &now)?;
     if !sets.is_empty() {
         let assignments: Vec<String> = sets
             .iter()
@@ -384,17 +392,20 @@ pub fn update(conn: &mut Connection, args: UpdateArgs, tz: Tz) -> ToolResult {
         (&old_aliases, &new_aliases),
         (&old_body, &notes_body(&tx, id)?, args.notes.is_some()),
     );
-    let detail = changed.join(", ");
-    log_event_before(
-        &tx,
-        id,
-        &now,
-        agent.as_deref(),
-        "updated",
-        &detail,
-        before.as_ref(),
-    )
-    .map_err(db_err)?;
+    // A call that only linked or unlinked is already in the log as `linked` / `unlinked`.
+    if !changed.is_empty() {
+        let detail = changed.join(", ");
+        log_event_before(
+            &tx,
+            id,
+            &now,
+            agent.as_deref(),
+            "updated",
+            &detail,
+            before.as_ref(),
+        )
+        .map_err(db_err)?;
+    }
     touch(&tx, id, &now).map_err(db_err)?;
     renew_leases(&tx, id, agent.as_deref(), &now).map_err(db_err)?;
     let diff = Diff {
@@ -406,6 +417,7 @@ pub fn update(conn: &mut Connection, args: UpdateArgs, tz: Tz) -> ToolResult {
         refinement: (old_refinement, new_refinement),
         notes: (old_notes_len, new_notes_len, append_len),
         source_len,
+        links: &link_parts,
     };
     let mut reply = format!("Updated {id} {}: {}", after.title, diff.describe());
     if matches!(&args.refinement, Some(r) if !r.trim().is_empty())
@@ -466,6 +478,8 @@ struct Diff<'a> {
     /// Old length, new length when replaced or cleared, and the length appended.
     notes: (i64, Option<usize>, Option<usize>),
     source_len: Option<usize>,
+    /// What the link arguments did, one phrase each.
+    links: &'a [String],
 }
 
 impl Diff<'_> {
@@ -567,6 +581,7 @@ impl Diff<'_> {
         if let Some(n) = self.source_len {
             parts.push(format!("source +{n} chars"));
         }
+        parts.extend(self.links.iter().cloned());
         parts.join("; ")
     }
 }

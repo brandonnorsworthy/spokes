@@ -106,7 +106,7 @@ mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(version, migrations::latest());
-        assert_eq!(migrations::latest(), 7);
+        assert_eq!(migrations::latest(), 8);
         let new_cols: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM pragma_table_info('nodes') WHERE name IN ('work_type', 'refinement', 'tracked_at')",

@@ -3,7 +3,7 @@
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::{
-    ToolResult, children, clean_agent, db_err, dupes, log_event, refuse_stage, renew_leases,
+    ToolResult, children, clean_agent, db_err, dupes, links, log_event, refuse_stage, renew_leases,
     require, touch,
 };
 use crate::db::{now, position};
@@ -39,6 +39,9 @@ struct Clean {
     recur: Option<String>,
     notes: Option<String>,
     source: Option<String>,
+    /// Existing nodes this one is blocked by, and plainly related to.
+    blocked_by: Vec<NodeId>,
+    related: Vec<NodeId>,
     children: Vec<Clean>,
 }
 
@@ -181,6 +184,14 @@ pub fn add(conn: &mut Connection, args: AddArgs) -> ToolResult {
         prev = Some(pos);
     }
     let top = top_ids[0];
+    // Links to nodes that already exist, for every node of the plan (depth-first, as ids are).
+    let mut link_lines = Vec::new();
+    {
+        let mut it = ids.iter().copied();
+        for spec in &tops {
+            add_links(&tx, spec, &mut it, agent.as_deref(), &now, &mut link_lines)?;
+        }
+    }
     // Where it landed, counted like the outline and move (dropped siblings are hidden).
     let placed = match &anchor {
         Some(a) => {
@@ -275,7 +286,7 @@ pub fn add(conn: &mut Connection, args: AddArgs) -> ToolResult {
         }
         line
     };
-    for l in likely {
+    for l in link_lines.into_iter().chain(likely) {
         line.push('\n');
         line.push_str(&l);
     }
@@ -284,6 +295,33 @@ pub fn add(conn: &mut Connection, args: AddArgs) -> ToolResult {
         line.push_str(&hint);
     }
     Ok(line)
+}
+
+/// Links the new nodes of `spec` (and beneath it) to the existing nodes they name. `ids` yields
+/// the new ids in creation order; a line per link is added to `out`.
+fn add_links(
+    tx: &Transaction<'_>,
+    spec: &Clean,
+    ids: &mut impl Iterator<Item = NodeId>,
+    agent: Option<&str>,
+    now: &str,
+    out: &mut Vec<String>,
+) -> Result<(), String> {
+    let id = ids.next().expect("one id per node");
+    if !spec.blocked_by.is_empty() || !spec.related.is_empty() {
+        let wanted = links::Spec {
+            blocked_by: spec.blocked_by.clone(),
+            related: spec.related.clone(),
+            ..Default::default()
+        };
+        let parts = links::apply(tx, id, &wanted, agent, now)
+            .map_err(|e| format!("\"{}\": {e}", spec.title))?;
+        out.extend(parts.into_iter().map(|p| format!("{id} {p}")));
+    }
+    for child in &spec.children {
+        add_links(tx, child, ids, agent, now, out)?;
+    }
+    Ok(())
 }
 
 /// Whether the call adds children straight under an existing parent: no title, but
@@ -309,6 +347,8 @@ fn is_batch(node: &NodeSpec) -> Result<bool, String> {
         ("type", node.work_type.is_some()),
         ("refinement", node.refinement.is_some()),
         ("tracked", node.tracked.is_some()),
+        ("blocked_by", node.blocked_by.is_some()),
+        ("related", node.related.is_some()),
         ("notes", node.notes.is_some()),
         ("source", node.source.is_some()),
     ]
@@ -564,12 +604,14 @@ fn clean_spec(
         recur,
         notes,
         source,
+        blocked_by: links::parse_ids("blocked_by", spec.blocked_by.as_deref()).map_err(at)?,
+        related: links::parse_ids("related", spec.related.as_deref()).map_err(at)?,
         children,
     })
 }
 
 /// The fields one node of `add` takes, for the refusal below.
-const NODE_FIELDS: &str = "title, kind, ordered, priority, due, defer_until, aliases, recur, type, refinement, tracked, notes, source, children";
+const NODE_FIELDS: &str = "title, kind, ordered, priority, due, defer_until, aliases, recur, type, refinement, tracked, blocked_by, related, notes, source, children";
 
 /// Refuses fields `add` does not take, so a caller never believes it set one (SPOKE-222).
 /// `top` is the node named by the call itself, where `parent` and `agent` are also taken.
@@ -616,6 +658,9 @@ fn unknown_fix(name: &str, top: bool) -> Option<String> {
         "id" => "add gives out the ids; it cannot take one.",
         "claimed_by" | "claim" => "Claim the task with claim once it exists.",
         "focus" => "Put it on the focus list with focus once it exists.",
+        "blocks" | "unlink" => {
+            "A new node can be blocked_by or related to existing nodes; to make others wait on it, use update blocks once it exists."
+        }
         "notes_append" | "source_append" => "Those are update fields; on add give notes or source.",
         _ => return None,
     };

@@ -148,6 +148,7 @@ pub const LABELS: &[&str] = &[
     "+notes",
     "+source",
     "tracked",
+    "blocked",
     "unplanned",
     "<- next",
     "next:",
@@ -173,6 +174,9 @@ pub const LABELS: &[&str] = &[
 /// Flags shared by every line style: priority, dates, order, progress, notes, plan state.
 /// `parent_due` is the earliest due date above the node; a later own due date gets a warning.
 fn detail_flags(node: &Node, today: NaiveDate, parent_due: Option<&str>, out: &mut Vec<String>) {
+    if node.blocked && node.kind == Kind::Task {
+        out.push("blocked".to_string());
+    }
     if let Some(p) = node.priority {
         out.push(format!("p{p}"));
     }
@@ -279,6 +283,7 @@ mod tests {
             is_step: false,
             child_total: 6,
             child_done: 2,
+            blocked: false,
         }
     }
 

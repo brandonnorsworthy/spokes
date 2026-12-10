@@ -164,11 +164,25 @@ pub struct DetailNode {
     pub source: Option<String>,
 }
 
-/// One node in detail: the node and notes, its breadcrumb and its last events.
+/// One active link of a node, seen from it: the node at the other end and how it relates.
+#[derive(Debug, Serialize)]
+pub struct LinkView {
+    pub id: i64,
+    pub title: String,
+    pub status: &'static str,
+    /// `blocks` or `related`.
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    /// `blocked_by` (that node blocks this one), `blocks` (this one blocks that) or `related`.
+    pub direction: &'static str,
+}
+
+/// One node in detail: the node and notes, its breadcrumb, its active links and its last events.
 #[derive(Debug, Serialize)]
 pub struct Detail {
     pub path: Vec<Crumb>,
     pub node: DetailNode,
+    pub links: Vec<LinkView>,
     pub events: Vec<Event>,
 }
 
@@ -526,6 +540,17 @@ pub fn detail(
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
+    let links = super::links::active_links(conn, id)
+        .map_err(rusqlite::Error::InvalidParameterName)?
+        .into_iter()
+        .map(|l| LinkView {
+            id: l.id.0,
+            title: l.title,
+            status: l.status.as_str(),
+            kind: l.direction.kind(),
+            direction: l.direction.as_str(),
+        })
+        .collect();
     Ok(Detail {
         path,
         node: DetailNode {
@@ -533,6 +558,7 @@ pub fn detail(
             notes,
             source,
         },
+        links,
         events,
     })
 }

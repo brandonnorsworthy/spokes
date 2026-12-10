@@ -76,6 +76,18 @@ pub enum Action<'a> {
     },
     /// `claim` took `node`.
     Claimed { node: &'a Node },
+    /// `claim` took a task that waits on `blocker`; `blocked` is the node the link is on (the
+    /// task itself, or the parent it sits under).
+    ClaimedBlocked {
+        blocked: &'a Node,
+        blocker: &'a Node,
+    },
+    /// `set_status` closed a blocker. `freed` waited only on the closed nodes and are now
+    /// actionable; `still` have these other blockers left.
+    Unblocked {
+        freed: &'a [Node],
+        still: &'a [crate::store::links::StillBlocked],
+    },
     /// `claim` lost because another agent holds the node or something under it.
     /// `scope` is its parent task or area, when that has other work nobody holds.
     ClaimRefused { scope: Option<&'a Node> },
@@ -160,6 +172,13 @@ pub fn hint(action: &Action<'_>) -> Option<String> {
                 node.id
             )
         })?,
+        Action::ClaimedBlocked { blocked, blocker } => format!(
+            "{} is blocked by {} ({}); finish that first or unlink it.",
+            blocked.id,
+            blocker.id,
+            blocker.status.as_str()
+        ),
+        Action::Unblocked { freed, still } => unblocked(freed, still)?,
         Action::ClaimRefused { scope } => match scope {
             Some(p) => format!(
                 "Call next with scope {} for other work under {}.",
@@ -194,6 +213,37 @@ pub fn hint(action: &Action<'_>) -> Option<String> {
         }
     };
     Some(format!("{PREFIX}{text}"))
+}
+
+/// `Unblocks SPOKE-230 chat.zcog.net (now actionable); SPOKE-231 Other still blocked by SPOKE-5`.
+fn unblocked(freed: &[Node], still: &[crate::store::links::StillBlocked]) -> Option<String> {
+    let mut parts: Vec<String> = freed
+        .iter()
+        .take(LISTED)
+        .map(|n| {
+            format!(
+                "Unblocks {} {} (now actionable)",
+                n.id,
+                crate::store::cut_title(&n.title)
+            )
+        })
+        .collect();
+    if freed.len() > LISTED {
+        parts.push(format!("+{} more now actionable", freed.len() - LISTED));
+    }
+    for (n, left) in still.iter().take(LISTED) {
+        let by: Vec<String> = left.iter().map(NodeId::to_string).collect();
+        parts.push(format!(
+            "{} {} still blocked by {}",
+            n.id,
+            crate::store::cut_title(&n.title),
+            by.join(", ")
+        ));
+    }
+    if still.len() > LISTED {
+        parts.push(format!("+{} more still blocked", still.len() - LISTED));
+    }
+    (!parts.is_empty()).then(|| parts.join("; "))
 }
 
 /// After setting a refinement: what the next level up needs. Silent at ready (nothing is
@@ -385,6 +435,7 @@ mod tests {
             is_step: false,
             child_total: 0,
             child_done: 0,
+            blocked: false,
         }
     }
 

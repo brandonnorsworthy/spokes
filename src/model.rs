@@ -408,6 +408,9 @@ pub struct Node {
     pub child_total: i64,
     /// Direct children that are done.
     pub child_done: i64,
+    /// Unfinished, and an active `blocks` link points at it (or at an ancestor) from a node
+    /// that is not done or dropped.
+    pub blocked: bool,
 }
 
 #[cfg(test)]

@@ -133,6 +133,16 @@ pub fn claim(conn: &mut Connection, args: ClaimArgs, tz: Tz) -> ToolResult {
         reply.push_str(&line);
     }
     if !renewed
+        && let Some((blocked, blocker)) = super::links::first_blocker(&tx, id)?
+        && let Some(line) = crate::hints::hint(&crate::hints::Action::ClaimedBlocked {
+            blocked: &blocked,
+            blocker: &blocker,
+        })
+    {
+        reply.push('\n');
+        reply.push_str(&line);
+    }
+    if !renewed
         && let Some(line) = crate::hints::hint(&crate::hints::Action::Claimed { node: &before })
     {
         reply.push('\n');

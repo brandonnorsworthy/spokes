@@ -4676,3 +4676,505 @@ fn unstamp(text: &str) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+
+// ---- links: blocks and related (SPOKE-209, SPOKE-236) ----
+
+/// Three tasks under an area: SPOKE-3 "Migrate LibreChat", SPOKE-4 "Chat server", SPOKE-5 "Other".
+async fn links_fixture(mcp: &Mcp) {
+    let home = add_node(mcp, json!({"title": "Home", "kind": "area"})).await;
+    for t in ["Migrate LibreChat", "Chat server", "Other"] {
+        add_node(mcp, json!({"parent": home, "title": t, "agent": "t"})).await;
+    }
+}
+
+#[tokio::test]
+async fn link_unlink_and_events_on_both_sides_over_http() {
+    let dir = temp_dir("links-basic");
+    let path = dir.join("spokes.db");
+    let server = start(&path).await;
+    let mcp = Mcp::new(server.addr);
+    links_fixture(&mcp).await;
+
+    let out = mcp
+        .ok(
+            "update",
+            json!({"id": "SPOKE-4", "blocked_by": ["SPOKE-3"], "agent": "t"}),
+        )
+        .await;
+    assert_eq!(
+        out,
+        "Updated SPOKE-4 Chat server: blocked by SPOKE-3 Migrate LibreChat (open)"
+    );
+    // The same link again is not an error.
+    let out = mcp
+        .ok("update", json!({"id": 4, "blocked_by": [3], "agent": "t"}))
+        .await;
+    assert!(out.contains("already blocked by SPOKE-3"), "{out}");
+    // From the other side it is the same link.
+    let out = mcp
+        .ok(
+            "update",
+            json!({"id": 3, "blocks": ["SPOKE-4"], "agent": "t"}),
+        )
+        .await;
+    assert!(out.contains("already blocks SPOKE-4"), "{out}");
+    let out = mcp
+        .ok("update", json!({"id": 5, "related": [4], "agent": "t"}))
+        .await;
+    assert!(
+        out.contains("related to SPOKE-4 Chat server (open)"),
+        "{out}"
+    );
+    // related counts both directions.
+    let out = mcp
+        .ok("update", json!({"id": 4, "related": [5], "agent": "t"}))
+        .await;
+    assert!(out.contains("already related to SPOKE-5"), "{out}");
+
+    let conn = db(&path);
+    let ev = |id: &str| -> Vec<(String, String)> {
+        events(&conn, id)
+            .into_iter()
+            .filter(|e| e.0 == "linked" || e.0 == "unlinked")
+            .map(|e| (e.0, e.2))
+            .collect()
+    };
+    assert_eq!(
+        ev("SPOKE-4"),
+        [
+            ("linked".to_string(), "blocked by SPOKE-3".to_string()),
+            ("linked".to_string(), "related to SPOKE-5".to_string())
+        ]
+    );
+    assert_eq!(
+        ev("SPOKE-3"),
+        [("linked".to_string(), "blocks SPOKE-4".to_string())]
+    );
+    let links: i64 = conn
+        .query_row("SELECT COUNT(*) FROM links", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(links, 2);
+
+    // unlink removes every link between the pair, softly.
+    let out = mcp
+        .ok("update", json!({"id": 4, "unlink": [3, 5], "agent": "t"}))
+        .await;
+    assert!(
+        out.contains("no longer blocked by SPOKE-3")
+            && out.contains("no longer related to SPOKE-5"),
+        "{out}"
+    );
+    let out = mcp
+        .ok("update", json!({"id": 4, "unlink": [3], "agent": "t"}))
+        .await;
+    assert!(out.contains("not linked to SPOKE-3"), "{out}");
+    assert_eq!(
+        ev("SPOKE-3"),
+        [
+            ("linked".to_string(), "blocks SPOKE-4".to_string()),
+            ("unlinked".to_string(), "blocks SPOKE-4".to_string())
+        ]
+    );
+    let (total, active): (i64, i64) = conn
+        .query_row(
+            "SELECT COUNT(*), COUNT(*) - COUNT(removed_at) FROM links",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((total, active), (2, 0));
+    let by: String = conn
+        .query_row(
+            "SELECT removed_by FROM links WHERE type = 'blocks'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(by, "t");
+    // Linking again after an unlink makes a new active link.
+    mcp.ok("update", json!({"id": 4, "blocked_by": [3]})).await;
+    let n: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM links WHERE removed_at IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 1);
+    let hist = mcp.ok("get", json!({"id": 3, "history": true})).await;
+    assert!(
+        hist.contains("linked") && hist.contains("blocks SPOKE-4"),
+        "{hist}"
+    );
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn links_are_refused_for_self_unknown_and_cycles_over_http() {
+    let dir = temp_dir("links-refused");
+    let path = dir.join("spokes.db");
+    let server = start(&path).await;
+    let mcp = Mcp::new(server.addr);
+    links_fixture(&mcp).await;
+
+    let e = err(&mcp, "update", json!({"id": 3, "blocked_by": [3]})).await;
+    assert!(e.contains("can't be linked to itself"), "{e}");
+    let e = err(&mcp, "update", json!({"id": 3, "related": [3]})).await;
+    assert!(e.contains("itself"), "{e}");
+    // An unknown id refuses the whole call: the title change is not kept either.
+    let e = err(
+        &mcp,
+        "update",
+        json!({"id": 3, "title": "Renamed", "blocked_by": [4, 999]}),
+    )
+    .await;
+    assert!(e.contains("SPOKE-999 does not exist"), "{e}");
+    let get = mcp.ok("get", json!({"id": 3})).await;
+    assert!(
+        get.contains("Migrate LibreChat") && !get.contains("Blocked by"),
+        "{get}"
+    );
+
+    // 4 waits on 3, 5 waits on 4: 3 waiting on 5 would close the loop.
+    mcp.ok("update", json!({"id": 4, "blocked_by": [3]})).await;
+    mcp.ok("update", json!({"id": 5, "blocked_by": [4]})).await;
+    let e = err(&mcp, "update", json!({"id": 3, "blocked_by": [5]})).await;
+    assert!(e.contains("cycle"), "{e}");
+    assert!(
+        e.contains("SPOKE-3 is blocked by SPOKE-5")
+            && e.contains("SPOKE-5 is blocked by SPOKE-4")
+            && e.contains("SPOKE-4 is blocked by SPOKE-3"),
+        "{e}"
+    );
+    let e = err(&mcp, "update", json!({"id": 5, "blocks": [3]})).await;
+    assert!(e.contains("cycle"), "{e}");
+    // Nothing was written by the refused calls.
+    let n: i64 = db(&path)
+        .query_row("SELECT COUNT(*) FROM links", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 2);
+    // A child cannot be blocked by its own parent (the parent could never close), nor a node
+    // be held up by something inside the node it blocks.
+    mcp.ok("add", json!({"parent": 5, "title": "Sub task"}))
+        .await; // 6
+    let e = err(&mcp, "update", json!({"id": 6, "blocked_by": [5]})).await;
+    assert!(e.contains("cycle"), "{e}");
+    let e = err(&mcp, "update", json!({"id": 5, "blocked_by": [6]})).await;
+    assert!(e.contains("cycle"), "{e}");
+    // add refuses a link to an unknown node and creates nothing.
+    let e = err(
+        &mcp,
+        "add",
+        json!({"title": "New one", "blocked_by": [4242]}),
+    )
+    .await;
+    assert!(e.contains("SPOKE-4242 does not exist"), "{e}");
+    let found = mcp.ok("search", json!({"query": "New one"})).await;
+    assert!(
+        !found.contains("New one  in") && !found.contains("New one"),
+        "{found}"
+    );
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn blocked_work_is_held_out_of_next_and_listed_by_state_over_http() {
+    let dir = temp_dir("links-next");
+    let path = dir.join("spokes.db");
+    let server = start(&path).await;
+    let mcp = Mcp::new(server.addr);
+    links_fixture(&mcp).await;
+    mcp.ok("update", json!({"id": 4, "blocked_by": [3]})).await;
+
+    let out = mcp.ok("next", json!({})).await;
+    assert!(out.contains("SPOKE-3") && out.contains("SPOKE-5"), "{out}");
+    assert!(!out.contains("SPOKE-4"), "{out}");
+    // Work under a blocked task waits too.
+    mcp.ok("add", json!({"parent": 4, "title": "Part one"}))
+        .await; // 6
+    let out = mcp.ok("next", json!({"limit": 20})).await;
+    assert!(
+        !out.contains("SPOKE-4") && !out.contains("SPOKE-6"),
+        "{out}"
+    );
+    let get = mcp.ok("get", json!({"id": 4, "depth": 1})).await;
+    assert!(line_with(&get, "SPOKE-6").contains("blocked"), "{get}");
+    assert!(line_with(&get, "SPOKE-4").contains("blocked"), "{get}");
+    // The label is on the search line and the state filter finds both.
+    let found = mcp.ok("search", json!({"state": "blocked"})).await;
+    assert!(
+        found.contains("SPOKE-4") && found.contains("SPOKE-6") && !found.contains("SPOKE-5"),
+        "{found}"
+    );
+    assert!(line_with(&found, "SPOKE-4").contains("blocked"), "{found}");
+    // next scoped to the blocked task says why it is empty.
+    let out = mcp.ok("next", json!({"scope": 4})).await;
+    assert!(
+        out.contains("Hiding work: 1 blocked (search state: blocked)"),
+        "{out}"
+    );
+    // A focus entry that is blocked is skipped as well.
+    mcp.ok("focus", json!({"id": 4})).await;
+    let out = mcp.ok("next", json!({})).await;
+    assert!(!out.contains("FOCUS") && !out.contains("SPOKE-4"), "{out}");
+
+    // Finishing the blocker frees it, and the reply says so.
+    let out = mcp
+        .ok("set_status", json!({"id": 3, "status": "done"}))
+        .await;
+    assert!(
+        out.contains("Next: Unblocks SPOKE-4 Chat server (now actionable)"),
+        "{out}"
+    );
+    let out = mcp.ok("next", json!({})).await;
+    assert!(out.contains("SPOKE-4"), "{out}");
+    let found = mcp.ok("search", json!({"state": "blocked"})).await;
+    assert!(!found.contains("SPOKE-4"), "{found}");
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn done_is_refused_while_blocked_and_gates_close_when_all_parts_are_done_over_http() {
+    let dir = temp_dir("links-done");
+    let path = dir.join("spokes.db");
+    let server = start(&path).await;
+    let mcp = Mcp::new(server.addr);
+    links_fixture(&mcp).await; // 3 Migrate, 4 Chat server, 5 Other
+    mcp.ok("update", json!({"id": 4, "blocked_by": [3, 5]}))
+        .await;
+
+    let e = err(&mcp, "set_status", json!({"id": 4, "status": "done"})).await;
+    assert!(
+        e.contains("blocked by SPOKE-3 Migrate LibreChat (open), SPOKE-5 Other (open)")
+            && e.contains("update unlink"),
+        "{e}"
+    );
+    // The gate: one part done is not enough, and the reply says what is left.
+    let out = mcp
+        .ok("set_status", json!({"id": 3, "status": "done"}))
+        .await;
+    assert!(
+        out.contains("SPOKE-4 Chat server still blocked by SPOKE-5") && !out.contains("Unblocks"),
+        "{out}"
+    );
+    err(&mcp, "set_status", json!({"id": 4, "status": "done"})).await;
+    let out = mcp
+        .ok("set_status", json!({"id": 5, "status": "dropped"}))
+        .await;
+    assert!(
+        out.contains("Unblocks SPOKE-4 Chat server (now actionable)"),
+        "{out}"
+    );
+    let out = mcp
+        .ok("set_status", json!({"id": 4, "status": "done"}))
+        .await;
+    assert!(out.contains("SPOKE-4 open -> done"), "{out}");
+
+    // Dropped is allowed while blocked, and unlink clears the way too.
+    mcp.ok("set_status", json!({"ids": [3, 5], "status": "open"}))
+        .await;
+    mcp.ok("add", json!({"title": "Gate", "blocked_by": [3, 5]}))
+        .await; // 6
+    mcp.ok("set_status", json!({"id": 6, "status": "dropped"}))
+        .await;
+    mcp.ok("add", json!({"title": "Gate two", "blocked_by": [3]}))
+        .await; // 7
+    err(&mcp, "set_status", json!({"id": 7, "status": "done"})).await;
+    mcp.ok("update", json!({"id": 7, "unlink": [3]})).await;
+    mcp.ok("set_status", json!({"id": 7, "status": "done"}))
+        .await;
+    // A blocker closed in the same call does not hold the node up.
+    mcp.ok("add", json!({"title": "Gate three", "blocked_by": [3]}))
+        .await; // 8
+    mcp.ok("set_status", json!({"ids": [8, 3], "status": "done"}))
+        .await;
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn claim_on_a_blocked_task_names_the_blocker_over_http() {
+    let dir = temp_dir("links-claim");
+    let server = start(&dir.join("spokes.db")).await;
+    let mcp = Mcp::new(server.addr);
+    links_fixture(&mcp).await;
+    mcp.ok("update", json!({"id": 4, "blocked_by": [3]})).await;
+    let out = mcp.ok("claim", json!({"id": 4, "agent": "w"})).await;
+    assert!(
+        out.contains("Claimed SPOKE-4")
+            && out.contains(
+                "Next: SPOKE-4 is blocked by SPOKE-3 (open); finish that first or unlink it."
+            ),
+        "{out}"
+    );
+    // An unblocked task gets no such hint.
+    let out = mcp.ok("claim", json!({"id": 5, "agent": "w"})).await;
+    assert!(!out.contains("blocked"), "{out}");
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn get_shows_link_lines_capped_and_summarized_over_http() {
+    let dir = temp_dir("links-get");
+    let server = start(&dir.join("spokes.db")).await;
+    let mcp = Mcp::new(server.addr);
+    links_fixture(&mcp).await; // 3, 4, 5 under Home (2)
+    for i in 0..7 {
+        mcp.ok("add", json!({"parent": 2, "title": format!("Dep {i}")}))
+            .await; // 6..12
+    }
+    mcp.ok(
+        "update",
+        json!({"id": 4, "blocked_by": [3], "related": [5]}),
+    )
+    .await;
+    let get = mcp.ok("get", json!({"id": 4})).await;
+    let lines: Vec<&str> = get.lines().collect();
+    let created = lines.iter().position(|l| l.starts_with("Created")).unwrap();
+    assert_eq!(
+        lines[created + 1],
+        "Blocked by: SPOKE-3 Migrate LibreChat (open)",
+        "{get}"
+    );
+    assert_eq!(lines[created + 2], "Related: SPOKE-5 Other (open)", "{get}");
+    assert!(!get.contains("Blocks:"), "{get}");
+    // The claim hint stays; nothing extra is added for links.
+    assert!(
+        get.contains("Next: Working on this? Claim it first"),
+        "{get}"
+    );
+
+    // Several blockers: a gate summary, and more than five are capped.
+    mcp.ok(
+        "update",
+        json!({"id": 4, "blocked_by": [6, 7, 8, 9, 10, 11, 12]}),
+    )
+    .await;
+    mcp.ok("set_status", json!({"id": 3, "status": "done"}))
+        .await;
+    let get = mcp.ok("get", json!({"id": 4})).await;
+    let line = line_with(&get, "Blocked by");
+    assert!(
+        line.starts_with(
+            "Blocked by 7 of 8 still open: SPOKE-3 Migrate LibreChat (done), SPOKE-6 Dep 0 (open)"
+        ),
+        "{line}"
+    );
+    assert!(line.ends_with("(+3 more)"), "{line}");
+    assert_eq!(line.matches("SPOKE-").count(), 5, "{line}");
+    // The other side.
+    let get = mcp.ok("get", json!({"id": 6})).await;
+    assert_eq!(
+        line_with(&get, "Blocks:"),
+        "Blocks: SPOKE-4 Chat server (open)"
+    );
+    // Removed links are not shown.
+    mcp.ok("update", json!({"id": 4, "unlink": [6, 3, 5]}))
+        .await;
+    let get = mcp.ok("get", json!({"id": 4})).await;
+    assert!(
+        !get.contains("SPOKE-3 Migrate") && !get.contains("Related:"),
+        "{get}"
+    );
+    // Long titles are cut like paths.
+    mcp.ok("update", json!({"id": 4, "unlink": [7, 8, 9, 10, 11, 12]}))
+        .await;
+    let long = add_node(
+        &mcp,
+        json!({"parent": 2, "title": "A very long dependency title that goes past forty characters"}),
+    )
+    .await;
+    mcp.ok("update", json!({"id": 4, "blocked_by": [long]}))
+        .await;
+    let get = mcp.ok("get", json!({"id": 4})).await;
+    assert!(
+        get.contains("A very long dependency title that goes…"),
+        "{get}"
+    );
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn add_takes_blocked_by_and_related_over_http() {
+    let dir = temp_dir("links-add");
+    let path = dir.join("spokes.db");
+    let server = start(&path).await;
+    let mcp = Mcp::new(server.addr);
+    links_fixture(&mcp).await;
+    let out = mcp
+        .ok(
+            "add",
+            json!({"parent": 2, "title": "Plan", "agent": "t", "related": [5], "children": [
+                {"title": "Step", "blocked_by": ["SPOKE-3"]}]}),
+        )
+        .await;
+    assert!(
+        out.contains("SPOKE-6 related to SPOKE-5 Other (open)")
+            && out.contains("SPOKE-7 blocked by SPOKE-3 Migrate LibreChat (open)"),
+        "{out}"
+    );
+    let conn = db(&path);
+    assert!(
+        events(&conn, "SPOKE-3")
+            .iter()
+            .any(|e| e.0 == "linked" && e.2 == "blocks SPOKE-7")
+    );
+    assert!(
+        events(&conn, "SPOKE-7")
+            .iter()
+            .any(|e| e.0 == "linked" && e.2 == "blocked by SPOKE-3")
+    );
+    // blocks is not an add field; the refusal says what to use.
+    let e = err(&mcp, "add", json!({"title": "X", "blocks": [3]})).await;
+    assert!(e.contains("update blocks"), "{e}");
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn api_node_lists_links_and_tree_is_unchanged_over_http() {
+    let dir = temp_dir("links-api");
+    let server = start(&dir.join("spokes.db")).await;
+    let mcp = Mcp::new(server.addr);
+    links_fixture(&mcp).await;
+    let (_, tree_before) = mcp.get_path("/api/tree").await;
+    mcp.ok(
+        "update",
+        json!({"id": 4, "blocked_by": [3], "related": [5]}),
+    )
+    .await;
+    let (status, body) = mcp.get_path("/api/nodes/SPOKE-4").await;
+    assert_eq!(status, StatusCode::OK);
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        v["links"],
+        json!([
+            {"id": 3, "title": "Migrate LibreChat", "status": "open", "type": "blocks", "direction": "blocked_by"},
+            {"id": 5, "title": "Other", "status": "open", "type": "related", "direction": "related"}
+        ])
+    );
+    let (_, body) = mcp.get_path("/api/nodes/SPOKE-3").await;
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        v["links"],
+        json!([{"id": 4, "title": "Chat server", "status": "open", "type": "blocks", "direction": "blocks"}])
+    );
+    let (_, body) = mcp.get_path("/api/nodes/SPOKE-2").await;
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["links"], json!([]));
+    // Removed links drop out.
+    mcp.ok("update", json!({"id": 4, "unlink": [3, 5]})).await;
+    let (_, body) = mcp.get_path("/api/nodes/SPOKE-4").await;
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["links"], json!([]));
+    // The tree keeps its shape: no links key anywhere.
+    let (_, tree_after) = mcp.get_path("/api/tree").await;
+    assert!(!tree_before.contains("\"links\"") && !tree_after.contains("\"links\""));
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}

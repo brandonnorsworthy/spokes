@@ -9,6 +9,8 @@ mod dupes;
 mod focus;
 pub(crate) mod fts;
 mod get;
+#[macro_use]
+pub(crate) mod links;
 mod moves;
 mod next;
 mod recent;
@@ -47,7 +49,7 @@ pub(crate) fn refuse_stage(stage: Option<&serde_json::Value>) -> Result<(), Stri
 }
 
 /// Columns for [`Node`], selected from `nodes n`.
-pub(crate) const NODE_COLS: &str = "n.id, n.parent_id, n.position, n.kind, n.ordered, n.title, n.status,
+pub(crate) const NODE_COLS: &str = concat!("n.id, n.parent_id, n.position, n.kind, n.ordered, n.title, n.status,
     n.priority, n.due_at, n.defer_until, n.waiting_on, n.claimed_by, n.claim_expires,
     n.created_at, n.updated_at, n.focus_rank, n.touched_at,
     EXISTS(SELECT 1 FROM notes t WHERE t.node_id = n.id AND t.body <> '') AS has_notes,
@@ -55,7 +57,7 @@ pub(crate) const NODE_COLS: &str = "n.id, n.parent_id, n.position, n.kind, n.ord
     (SELECT COUNT(*) FROM nodes c WHERE c.parent_id = n.id AND c.status = 'done') AS child_done,
     COALESCE((SELECT p.ordered AND p.kind = 'task' FROM nodes p WHERE p.id = n.parent_id), 0) AS is_step,
     n.answered_at, n.recur, (n.source IS NOT NULL) AS has_source, n.work_type, n.refinement,
-    n.tracked_at";
+    n.tracked_at, ", blocked_sql!("n"), " AS blocked");
 
 pub(crate) fn node_from_row(r: &Row<'_>) -> rusqlite::Result<Node> {
     let text_enum = |idx: usize, value: String| {
@@ -106,6 +108,7 @@ pub(crate) fn node_from_row(r: &Row<'_>) -> rusqlite::Result<Node> {
         work_type,
         refinement,
         tracked_at: r.get(26)?,
+        blocked: r.get(27)?,
     })
 }
 
