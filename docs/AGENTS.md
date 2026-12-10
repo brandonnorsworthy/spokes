@@ -228,8 +228,9 @@ Next: To take over a stalled task, claim it and read its notes (get notes: true)
 - **Aliases:** always give 2–5: synonyms, abbreviations, what you'd call it out loud. They're how the next agent finds it.
 - **Source:** whenever a human message started the node, pass the message **exactly as typed** in `source` (not a summary, not edited). For a later message about the same node, `update source_append`. Nodes you invent yourself (plan steps) have no source.
 - **Notes:** the plan, findings, links, what you tried and why it failed. Append; don't rewrite history.
-- **Place it:** search for the best parent. Don't leave tasks at the root. If two parents are equally plausible, ask the user.
+- **Place it:** search for the area or project it belongs under before you add, and pass it as `parent`; a node added at the root is rarely moved later. Don't leave tasks at the root. If two parents are equally plausible, ask the user.
 - **Plans:** one `add` with nested `children` and `ordered: true`. Use `before`/`after` to insert a step.
+- **Break work into subtasks:** a request with more than one step becomes a parent task with child tasks (one `add`, nested `children`), not one long description. Short titles; the detail goes in `notes`. A task waiting on another elsewhere in the tree gets `blocked_by`; plain connections get `related`.
 - **Spikes** end in a written answer: `notes_append` the findings, then `set_status done`. Add any follow-up work as new nodes.
 - **Tracking:** when the user says "track SPOKE-n", `update tracked: true`. It changes nothing else; Spokes View lists tracked nodes with progress.
 - Set `type`/`refinement` only when you know them.
