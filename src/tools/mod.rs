@@ -128,7 +128,7 @@ impl Spokes {
     }
 
     #[tool(
-        description = "Show one node, its path (last 3 ancestors with ids, long titles cut; full_paths for all, uncut), who holds it, and an outline of its children (depth levels, default 1). Ordered steps are numbered and the actionable one is marked <- next. Notes only with notes: true; recent history with history: true. A long outline ends with the offset for the next page."
+        description = "Show one node, its path (last 3 ancestors with ids, long titles cut; full_paths for all, uncut), who created, claimed and finished it and when, who holds it, and an outline of its children (depth levels, default 1). Ordered steps are numbered and the actionable one is marked <- next. Notes only with notes: true; recent history with history: true. A long outline ends with the offset for the next page."
     )]
     async fn get(&self, Parameters(args): Parameters<GetArgs>) -> ToolResult {
         let tz = self.tz;

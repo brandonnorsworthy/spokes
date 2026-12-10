@@ -93,6 +93,7 @@ SEARCHING
   and get) show the last 3 ancestors with ids (\"… / Spokes (SPOKE-5) / agent-feedback (SPOKE-182)\");
   Ancestor titles over 40 chars are cut with \"…\" (ids stay whole). full_paths: true shows all, uncut.
   get: a long outline ends \"+N more not shown. Pass offset: 60\"; get with that offset is the next page.
+  get also prints one line of who and when: \"Created 2026-11-23 by opus-x. Claimed 2026-12-01 14:02 by sonnet-a. Done 2026-12-02 09:10 by sonnet-a, 19h 8m after first claim.\"
 
 READING A LINE
   +notes has a body (get notes: true). +source has the user's original words. (2/5) means two of five

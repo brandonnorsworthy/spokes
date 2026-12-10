@@ -54,6 +54,9 @@ pub fn get(conn: &Connection, args: GetArgs, tz: Tz) -> ToolResult {
             path
         });
     }
+    if let Some(line) = life_line(conn, &node, tz)? {
+        out.push(line);
+    }
     if let Some(line) = claim_line(&node, tz) {
         out.push(line);
     }
@@ -152,6 +155,111 @@ fn local_date(timestamp: &str, tz: Tz) -> String {
         Ok(t) => t.with_timezone(&tz).date_naive().to_string(),
         Err(_) => timestamp.to_string(),
     }
+}
+
+/// `Created 2026-11-23 by opus-x. Claimed 2026-12-01 14:02 by sonnet-a. Done 2026-12-02 09:10
+/// by sonnet-a, 19h 8m after first claim.` Built from `created_at`, `completed_at` and the
+/// `created`, `claimed` and `status` events; parts that do not apply are left out.
+fn life_line(conn: &Connection, node: &Node, tz: Tz) -> Result<Option<String>, String> {
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT at, agent, type, detail FROM events
+             WHERE node_id = ?1 AND type IN ('created', 'claimed', 'status') ORDER BY id",
+        )
+        .map_err(db_err)?;
+    let events: Vec<(String, Option<String>, String, Option<String>)> = stmt
+        .query_map(params![node.id.0], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .and_then(|r| r.collect())
+        .map_err(db_err)?;
+    let completed_at: Option<String> = conn
+        .query_row(
+            "SELECT completed_at FROM nodes WHERE id = ?1",
+            params![node.id.0],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+    let by = |agent: &Option<String>| match agent {
+        Some(a) if !a.is_empty() => format!(" by {a}"),
+        _ => String::new(),
+    };
+    let mut parts = vec![format!(
+        "Created {}{}.",
+        local_date(&node.created_at, tz),
+        events
+            .iter()
+            .find(|e| e.2 == "created")
+            .map(|e| by(&e.1))
+            .unwrap_or_default()
+    )];
+    // Renewals are logged as claims too; only a real (re)claim counts.
+    let claims: Vec<_> = events
+        .iter()
+        .filter(|e| e.2 == "claimed" && !e.3.as_deref().is_some_and(|d| d.starts_with("renewed")))
+        .collect();
+    if let Some(last) = claims.last() {
+        let count = if claims.len() > 1 {
+            format!(" ({} claims)", claims.len())
+        } else {
+            String::new()
+        };
+        parts.push(format!(
+            "Claimed {}{}{count}.",
+            local_minute(&last.0, tz),
+            by(&last.1)
+        ));
+    }
+    let ending = |word: &str| {
+        let suffix = format!("-> {word}");
+        events
+            .iter()
+            .rev()
+            .find(|e| e.2 == "status" && e.3.as_deref().is_some_and(|d| d.ends_with(&suffix)))
+    };
+    match node.status {
+        Status::Done => {
+            let event = ending("done");
+            let at = completed_at.or_else(|| event.map(|e| e.0.clone()));
+            if let Some(at) = at {
+                let agent = event.map(|e| by(&e.1)).unwrap_or_default();
+                let after = claims
+                    .first()
+                    .and_then(|c| elapsed(&c.0, &at))
+                    .map(|d| format!(", {d} after first claim"))
+                    .unwrap_or_default();
+                parts.push(format!("Done {}{agent}{after}.", local_minute(&at, tz)));
+            }
+        }
+        Status::Dropped => {
+            if let Some(e) = ending("dropped") {
+                parts.push(format!("Dropped {}{}.", local_date(&e.0, tz), by(&e.1)));
+            }
+        }
+        _ => {}
+    }
+    Ok(Some(parts.join(" ")))
+}
+
+/// `2026-12-01 14:02` in the user's time zone.
+fn local_minute(timestamp: &str, tz: Tz) -> String {
+    match chrono::DateTime::parse_from_rfc3339(timestamp) {
+        Ok(t) => t.with_timezone(&tz).format("%Y-%m-%d %H:%M").to_string(),
+        Err(_) => timestamp.to_string(),
+    }
+}
+
+/// `19h 8m`, `2d 3h`, `8m`, `under 1m`: the time from `from` to `to`.
+fn elapsed(from: &str, to: &str) -> Option<String> {
+    let a = chrono::DateTime::parse_from_rfc3339(from).ok()?;
+    let b = chrono::DateTime::parse_from_rfc3339(to).ok()?;
+    let mins = (b - a).num_minutes();
+    Some(match mins {
+        m if m < 1 => "under 1m".to_string(),
+        m if m < 60 => format!("{m}m"),
+        m if m < 24 * 60 => format!("{}h {}m", m / 60, m % 60),
+        m => format!("{}d {}h", m / (24 * 60), m % (24 * 60) / 60),
+    })
 }
 
 /// Who holds the node, what it waits on, or that a question was answered.
@@ -349,6 +457,14 @@ mod tests {
     use crate::store::add::tests::args;
     use crate::store::test_support::temp_db;
 
+    /// The output without the dated "Created ..." line, so exact comparisons stay stable.
+    fn no_life(out: String) -> String {
+        out.lines()
+            .filter(|l| !l.starts_with("Created "))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     fn get_args(id: Option<i64>, depth: Option<i64>) -> GetArgs {
         GetArgs {
             id: id.map(IdArg::Number),
@@ -430,7 +546,7 @@ mod tests {
         for t in ["Home", "Work", "Hobbies"] {
             add(&mut conn, args(None, t, Kind::Area)).unwrap();
         }
-        let out = get(&conn, get_args(None, None), chrono_tz::UTC).unwrap();
+        let out = no_life(get(&conn, get_args(None, None), chrono_tz::UTC).unwrap());
         assert_eq!(
             out,
             "SPOKE-1 area  To do\n  - SPOKE-2 area  Home\n  - SPOKE-3 area  Work\n  - SPOKE-4 area  Hobbies"
@@ -448,19 +564,21 @@ mod tests {
         add(&mut conn, p).unwrap();
         add(&mut conn, args(Some(3), "Step one", Kind::Task)).unwrap();
         add(&mut conn, args(Some(3), "Step two", Kind::Task)).unwrap();
-        let out = get(
-            &conn,
-            GetArgs {
-                id: Some(IdArg::Text("SPOKE-3".into())),
-                depth: None,
-                notes: Some(true),
-                history: None,
-                full_paths: None,
-                offset: None,
-            },
-            chrono_tz::UTC,
-        )
-        .unwrap();
+        let out = no_life(
+            get(
+                &conn,
+                GetArgs {
+                    id: Some(IdArg::Text("SPOKE-3".into())),
+                    depth: None,
+                    notes: Some(true),
+                    history: None,
+                    full_paths: None,
+                    offset: None,
+                },
+                chrono_tz::UTC,
+            )
+            .unwrap(),
+        );
         assert_eq!(
             out,
             "SPOKE-3 task ordered (0/2) +notes  Deploy\nHobbies (SPOKE-2)\n  1. SPOKE-4 open  Step one  <- next\n  2. SPOKE-5 open  Step two\nNOTES\nplan"
@@ -473,6 +591,89 @@ mod tests {
         let (conn, dir) = temp_db("get-missing");
         let err = get(&conn, get_args(Some(42), None), chrono_tz::UTC).unwrap_err();
         assert!(err.starts_with("SPOKE-42 does not exist"), "{err}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn life_line_shows_creator_claims_and_elapsed_time() {
+        let (mut conn, dir) = temp_db("get-life");
+        let mut a = args(None, "Fresh", Kind::Task);
+        a.agent = Some("opus-x".into());
+        add(&mut conn, a).unwrap(); // 2
+        add(&mut conn, args(None, "Worked", Kind::Task)).unwrap(); // 3
+        let life = |conn: &Connection, id| {
+            get(conn, get_args(Some(id), None), chrono_tz::UTC)
+                .unwrap()
+                .lines()
+                .find(|l| l.starts_with("Created "))
+                .unwrap()
+                .to_string()
+        };
+        // Never claimed: only the created part, with its agent.
+        let today = crate::db::now()[..10].to_string();
+        assert_eq!(life(&conn, 2), format!("Created {today} by opus-x."));
+        // Unknown agent: just the date.
+        conn.execute("DELETE FROM events WHERE node_id = 3", [])
+            .unwrap();
+        assert_eq!(life(&conn, 3), format!("Created {today}."));
+
+        // Two claims and a finish, with times set by hand.
+        conn.execute(
+            "UPDATE nodes SET created_at = '2026-11-23T08:00:00Z', status = 'done',
+                    completed_at = '2026-12-02T09:10:00Z' WHERE id = 3",
+            [],
+        )
+        .unwrap();
+        for (at, agent, kind, detail) in [
+            ("2026-11-23T08:00:00Z", "opus-x", "created", "Worked"),
+            (
+                "2026-12-01T14:02:00Z",
+                "sonnet-a",
+                "claimed",
+                "until 2026-12-01T18:02:00Z",
+            ),
+            (
+                "2026-12-01T15:00:00Z",
+                "sonnet-a",
+                "claimed",
+                "renewed until 2026-12-01T19:00:00Z",
+            ),
+            (
+                "2026-12-01T20:00:00Z",
+                "sonnet-b",
+                "claimed",
+                "took over from sonnet-a; until x",
+            ),
+            (
+                "2026-12-02T09:10:00Z",
+                "sonnet-b",
+                "status",
+                "in_progress -> done",
+            ),
+        ] {
+            conn.execute(
+                "INSERT INTO events (node_id, at, agent, type, detail) VALUES (3, ?1, ?2, ?3, ?4)",
+                params![at, agent, kind, detail],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            life(&conn, 3),
+            "Created 2026-11-23 by opus-x. Claimed 2026-12-01 20:00 by sonnet-b (2 claims). Done 2026-12-02 09:10 by sonnet-b, 19h 8m after first claim."
+        );
+        // Dropped.
+        conn.execute("UPDATE nodes SET status = 'dropped' WHERE id = 3", [])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO events (node_id, at, agent, type, detail) VALUES (3, '2026-12-03T10:00:00Z', 'opus-x', 'status', 'in_progress -> dropped')",
+            [],
+        )
+        .unwrap();
+        assert!(
+            life(&conn, 3).ends_with("Dropped 2026-12-03 by opus-x."),
+            "{}",
+            life(&conn, 3)
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -525,7 +726,7 @@ mod tests {
             crate::format::today_in(chrono_tz::UTC),
         )
         .unwrap();
-        let out = get(&conn, get_args(Some(2), None), chrono_tz::UTC).unwrap();
+        let out = no_life(get(&conn, get_args(Some(2), None), chrono_tz::UTC).unwrap());
         let lines: Vec<&str> = out.lines().collect();
         assert_eq!(lines.len(), 2 + 60 + 3, "{out}");
         assert_eq!(
