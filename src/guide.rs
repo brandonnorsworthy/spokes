@@ -53,6 +53,8 @@ STRUCTURE
 
 HOW AN AGENT WORKS A TASK
   next -> claim (use one agent label all session) -> do it, notes_append as you go -> set_status done.
+  notes_append puts a header line above each paragraph (-- 2026-12-09 14:05 your-agent --): the server
+  adds the date, time and your label, so do not type them. notes (replace) and add are not stamped.
   Stuck or need a decision: ask (it waits for the user), do not guess. Giving up: release with a note.
   Adding: search first, then add with 2 to 5 aliases; pass the user's own words in source. A second
   unfinished node with the same title under one parent is refused (case, accents, punctuation and

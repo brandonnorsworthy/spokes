@@ -168,7 +168,7 @@ Twelve tools with flat arguments. The count is deliberately small: every tool's 
 | `get` | One node and an outline of its children | `id`, `depth` (default 1), `notes` (default false) |
 | `search` | Find nodes by keywords, or list work by state | `query`, `scope`, `include_done`, `tracked`, `state`, `claimed_by`, `untouched_days` |
 | `add` | Create a node, or a whole nested plan in one call; without `title`, add `children` under an existing parent | `parent`, `title`, optional fields (`tracked`), `before` or `after`, `children[]` |
-| `update` | Change fields, replace or append notes | `id`, fields (`tracked`), `notes_append` |
+| `update` | Change fields, replace or append notes (an append is stamped with a `-- date time agent --` header line) | `id`, fields (`tracked`), `notes_append` |
 | `set_status` | Mark done, dropped or reopened; nothing closes over unfinished work | `id` or `ids[]`, `status` |
 | `move` | Reparent or reorder | `id`, `parent`, `before` or `after` |
 | `focus` | Place a node on, or remove it from, the global ranked list | `id`, `rank` or `before`/`after` |

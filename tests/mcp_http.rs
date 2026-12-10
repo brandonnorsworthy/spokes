@@ -522,7 +522,7 @@ async fn tree_over_http() {
     );
     assert!(!listing.contains("Used deploy.yml"), "{listing}");
     assert!(!listing.contains("Target: the VPS"), "{listing}");
-    let body = mcp.ok("get", json!({"id": "SPOKE-7", "notes": true})).await;
+    let body = unstamp(&mcp.ok("get", json!({"id": "SPOKE-7", "notes": true})).await);
     assert!(
         body.ends_with("NOTES\nUsed deploy.yml.\n\nAdded a cache step.\nNext: Working on this? Claim it first (that marks it in_progress). Finish with set_status done, or release it."),
         "{body}"
@@ -4313,7 +4313,7 @@ async fn priority_words_and_old_to_new_replies_over_http() {
     let out = mcp
         .ok("update", json!({"id": "SPOKE-3", "notes": ""}))
         .await;
-    assert!(out.contains("notes cleared (18 chars)"), "{out}");
+    assert!(out.contains("notes cleared ("), "{out}");
     let out = mcp
         .ok("update", json!({"id": "SPOKE-3", "aliases": ["a", "b"]}))
         .await;
@@ -4538,7 +4538,7 @@ async fn overwritten_values_are_recoverable_from_events_over_http() {
         .unwrap();
     assert_eq!(rows, 1);
     // After the append the body is just C: no blank lines before it.
-    assert_eq!(body, "C");
+    assert_eq!(unstamp(&body), "C");
 
     // Clear again, then check get and search treat it as no notes.
     m.ok("update", json!({"id": id, "notes": ""})).await;
@@ -4606,4 +4606,73 @@ async fn recurring_done_keeps_the_old_schedule_over_http() {
     assert_eq!(v["due"], "2030-03-01");
     assert!(v["recur"].is_string());
     server.shutdown().await;
+}
+
+/// `notes_append` puts a `-- date time agent --` header above each paragraph; replacing
+/// and `add` with notes do not.
+#[tokio::test]
+async fn notes_append_stamps_each_paragraph_over_http() {
+    let dir = temp_dir("stamp");
+    let path = dir.join("spokes.db");
+    let server = start_tz(&path, chrono_tz::Asia::Tokyo).await;
+    let m = Mcp::new(server.addr);
+    let id = add_node(&m, json!({"title": "Stamped", "notes": "own body"})).await;
+    let n: i64 = id.trim_start_matches("SPOKE-").parse().unwrap();
+    let body = |p: &Path| -> String {
+        db(p)
+            .query_row("SELECT body FROM notes WHERE node_id = ?1", [n], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(body(&path), "own body", "add with notes is not stamped");
+
+    m.ok(
+        "update",
+        json!({"id": id, "notes_append": "first", "agent": "opus-red"}),
+    )
+    .await;
+    m.ok("update", json!({"id": id, "notes_append": "second"}))
+        .await;
+    let text = body(&path);
+    let lines: Vec<&str> = text.lines().collect();
+    // own body, blank, header, text, blank, header, text
+    assert_eq!(lines.len(), 7, "{text}");
+    assert_eq!(lines[0], "own body");
+    assert_eq!(lines[1], "");
+    assert!(
+        lines[2].starts_with("-- 20") && lines[2].ends_with(" opus-red --"),
+        "{text}"
+    );
+    assert_eq!(lines[3], "first");
+    assert_eq!(lines[4], "");
+    assert!(
+        lines[5].starts_with("-- 20") && lines[5].ends_with(" --"),
+        "{text}"
+    );
+    assert!(!lines[5].contains("opus"), "{text}");
+    assert_eq!(lines[6], "second");
+    // `-- YYYY-MM-DD HH:MM label --`, in the server's zone (Tokyo, not UTC).
+    let stamp = &lines[2][3..19];
+    let tokyo = chrono::Utc::now().with_timezone(&chrono_tz::Asia::Tokyo);
+    let parsed = chrono::NaiveDateTime::parse_from_str(stamp, "%Y-%m-%d %H:%M").unwrap();
+    assert!(
+        (tokyo.naive_local() - parsed).num_minutes().abs() <= 2,
+        "{stamp} vs {tokyo}"
+    );
+
+    // Replacing the body is the agent's own text: no stamp.
+    m.ok("update", json!({"id": id, "notes": "whole new body"}))
+        .await;
+    assert_eq!(body(&path), "whole new body");
+    server.shutdown().await;
+}
+
+/// Drops the `-- date time agent --` header lines `notes_append` adds, so a test can
+/// compare the text the agent wrote.
+fn unstamp(text: &str) -> String {
+    text.lines()
+        .filter(|l| !(l.starts_with("-- 20") && l.ends_with(" --")))
+        .collect::<Vec<_>>()
+        .join("\n")
 }

@@ -153,7 +153,7 @@ pub struct UpdateArgs {
     pub tracked: Option<bool>,
     /// Replaces the whole notes body; "" clears it. The old body is kept in the event log, but agents should not rely on that. To add to it, use notes_append instead.
     pub notes: Option<String>,
-    /// Text appended to the end of the notes (e.g. what you did, findings).
+    /// Text appended to the end of the notes (e.g. what you did, findings). The server puts a header line above it, `-- 2026-12-09 14:05 your-agent --`, so do not type dates or your label.
     pub notes_append: Option<String>,
     /// Text added to the end of the source: a later message from the user, pasted exactly as typed.
     pub source_append: Option<String>,

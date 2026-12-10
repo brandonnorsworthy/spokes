@@ -63,7 +63,7 @@ On connect the server sends short instructions. If a state or field is unclear, 
 2. **Nothing closes over unfinished work.** `done`/`dropped` is refused while anything beneath is unfinished. The refusal lists what's open and who holds it. Pass parent and children in one call to close a finished branch together, but only close what is really finished or unwanted.
 3. **The event log is append-only.** Every write is logged with your `agent` label. The full rules are in `docs/invariants.md`.
 4. **`source` only grows.** Set it once on `add`; add later messages with `update source_append`. `update source` is refused.
-5. **Notes: append, don't replace.** `update notes` replaces the whole body; the old text is kept in the event log (`events.before`, shown by `/api/history`), but nobody reads it there by accident. Use `notes_append` for progress, findings and hand-offs. Replace only to fix your own mistake, never someone else's text.
+5. **Notes: append, don't replace.** `update notes` replaces the whole body; the old text is kept in the event log (`events.before`, shown by `/api/history`), but nobody reads it there by accident. Use `notes_append` for progress, findings and hand-offs: the server puts a header line `-- 2026-12-09 14:05 opus-red --` (date and time in its time zone, your `agent` label) above each paragraph, so do not type dates yourself. Replace only to fix your own mistake, never someone else's text.
 6. **Areas never finish.** They can be dropped, never done; they can't be claimed, repeat, or sit under a task.
 7. **Duplicates are refused.** An unfinished sibling with the same title (case, accents, punctuation and spacing ignored) blocks `add`, `move` and a rename.
 
@@ -248,7 +248,7 @@ Next: To take over a stalled task, claim it and read its notes (get notes: true)
 | --- | --- |
 | Working without `claim` | `claim` first; otherwise another agent may take the same task |
 | A different `agent` label per call | One label for the whole session |
-| `update notes` to add progress | `notes_append`. `notes` replaces and loses the old body |
+| `update notes` to add progress | `notes_append`. `notes` replaces the whole body |
 | Summarising the user's request into `source` | Paste it verbatim |
 | Adding without searching | `search` with several keywords first; reuse what exists |
 | Guessing when blocked | `ask` and stop work on that task |

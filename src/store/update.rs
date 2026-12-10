@@ -1,5 +1,6 @@
 //! `update`: change a node's fields, replace its notes or append to them.
 
+use chrono_tz::Tz;
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
@@ -79,7 +80,21 @@ fn before_values(
     (!m.is_empty()).then_some(Value::Object(m))
 }
 
-pub fn update(conn: &mut Connection, args: UpdateArgs) -> ToolResult {
+/// The header `notes_append` puts above each paragraph: `-- 2026-12-09 14:05 opus-red --`
+/// (the server's time zone; no agent label, no label).
+pub(crate) fn stamp_header(
+    at: chrono::DateTime<chrono::Utc>,
+    tz: Tz,
+    agent: Option<&str>,
+) -> String {
+    let when = at.with_timezone(&tz).format("%Y-%m-%d %H:%M");
+    match agent {
+        Some(a) => format!("-- {when} {a} --"),
+        None => format!("-- {when} --"),
+    }
+}
+
+pub fn update(conn: &mut Connection, args: UpdateArgs, tz: Tz) -> ToolResult {
     let id = args.id.parse()?;
     let agent = clean_agent(args.agent.as_deref())?;
     if args.notes.is_some() && args.notes_append.is_some() {
@@ -301,6 +316,10 @@ pub fn update(conn: &mut Connection, args: UpdateArgs) -> ToolResult {
             changed.push("notes replaced");
         }
         (None, Some(text)) => {
+            let text = format!(
+                "{}\n{text}",
+                stamp_header(chrono::Utc::now(), tz, agent.as_deref())
+            );
             let body = match &old_body {
                 Some(old) => format!("{old}\n\n{text}"),
                 None => text,
@@ -642,7 +661,7 @@ mod tests {
     use serde_json::json;
 
     fn up(conn: &mut Connection, v: serde_json::Value) -> ToolResult {
-        update(conn, serde_json::from_value(v).unwrap())
+        update(conn, serde_json::from_value(v).unwrap(), chrono_tz::UTC)
     }
 
     fn get_text(conn: &Connection, id: i64, notes: bool) -> String {
@@ -906,22 +925,38 @@ mod tests {
             out,
             "Updated SPOKE-2 Task: notes +5 chars\nNext: Recording progress? Claim it so other agents skip it."
         );
-        assert_eq!(notes_row(&conn, 2).as_deref(), Some("first"));
+        // Each paragraph carries a stamp line (no agent label here).
+        let unstamped = |conn: &Connection| -> String {
+            let body = notes_row(conn, 2).unwrap();
+            body.lines()
+                .filter(|l| !(l.starts_with("-- 20") && l.ends_with(" --")))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        assert!(notes_row(&conn, 2).unwrap().starts_with("-- 20"));
+        assert_eq!(unstamped(&conn), "first");
 
         // Append onto existing notes.
         up(&mut conn, json!({"id": 2, "notes_append": "second"})).unwrap();
-        assert_eq!(notes_row(&conn, 2).as_deref(), Some("first\n\nsecond"));
+        assert_eq!(unstamped(&conn), "first\n\nsecond");
 
         // Plain get only flags notes; notes:true shows the body.
         let plain = get_text(&conn, 2, false);
         assert!(plain.contains("+notes"), "{plain}");
         assert!(!plain.contains("second"), "{plain}");
         let full = get_text(&conn, 2, true);
-        assert!(full.contains("NOTES\nfirst\n\nsecond"), "{full}");
+        assert!(
+            full.contains("NOTES\n-- 20") && full.contains("\nfirst\n\n-- 20"),
+            "{full}"
+        );
 
         // Replace.
         let out = up(&mut conn, json!({"id": 2, "notes": "replaced"})).unwrap();
-        assert_eq!(out, "Updated SPOKE-2 Task: notes replaced (13 -> 8 chars)");
+        let old_len = "-- 2026-12-09 14:05 --\nfirst\n\n-- 2026-12-09 14:05 --\nsecond".len();
+        assert_eq!(
+            out,
+            format!("Updated SPOKE-2 Task: notes replaced ({old_len} -> 8 chars)")
+        );
         assert_eq!(notes_row(&conn, 2).as_deref(), Some("replaced"));
 
         // Replace when there were no notes at all.
@@ -1053,5 +1088,24 @@ mod tests {
             (1, "tester", "title, priority, due, aliases, notes appended")
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stamp_header_uses_the_time_zone_and_the_agent() {
+        let at = chrono::DateTime::parse_from_rfc3339("2026-12-09T14:05:30Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        assert_eq!(
+            stamp_header(at, chrono_tz::UTC, Some("opus-red")),
+            "-- 2026-12-09 14:05 opus-red --"
+        );
+        assert_eq!(
+            stamp_header(at, chrono_tz::America::New_York, None),
+            "-- 2026-12-09 09:05 --"
+        );
+        assert_eq!(
+            stamp_header(at, chrono_tz::Asia::Tokyo, None),
+            "-- 2026-12-09 23:05 --"
+        );
     }
 }
