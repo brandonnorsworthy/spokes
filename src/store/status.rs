@@ -15,7 +15,7 @@ use chrono::NaiveDate;
 use crate::db::now;
 use crate::format::{parse_date, short_date};
 use crate::hints;
-use crate::model::{Kind, Node, NodeId, Status};
+use crate::model::{IdArg, Kind, Node, NodeId, Status};
 use crate::recur::Rule;
 use crate::tools::args::SetStatusArgs;
 
@@ -26,10 +26,23 @@ const LISTED_OPEN: usize = 10;
 const LISTED_TITLE: usize = 60;
 
 pub fn set_status(conn: &mut Connection, args: SetStatusArgs, today: NaiveDate) -> ToolResult {
-    if args.ids.is_empty() {
-        return Err("ids is empty. Pass one or more ids, e.g. [\"SPOKE-12\"].".to_string());
+    // id first, then ids; a repeated id is listed once, in the order first given.
+    let mut raw_ids: Vec<IdArg> = Vec::new();
+    let mut seen: Vec<NodeId> = Vec::new();
+    for raw in args.id.iter().chain(args.ids.iter().flatten()) {
+        match raw.parse() {
+            Ok(id) if seen.contains(&id) => {}
+            Ok(id) => {
+                seen.push(id);
+                raw_ids.push(raw.clone());
+            }
+            Err(_) => raw_ids.push(raw.clone()),
+        }
     }
-    if args.ids.len() > MAX_IDS {
+    if raw_ids.is_empty() {
+        return Err("set_status needs id or ids, e.g. id: \"SPOKE-12\".".to_string());
+    }
+    if raw_ids.len() > MAX_IDS {
         return Err(format!("pass at most {MAX_IDS} ids per call."));
     }
     let target: Status = args.status.into();
@@ -42,7 +55,7 @@ pub fn set_status(conn: &mut Connection, args: SetStatusArgs, today: NaiveDate) 
     let mut failures = 0;
     // Deepest first when closing and shallowest first when reopening, so the rule is
     // judged against what the whole call leaves behind, whatever order the ids came in.
-    let ids: Vec<Result<NodeId, String>> = args.ids.iter().map(|raw| raw.parse()).collect();
+    let ids: Vec<Result<NodeId, String>> = raw_ids.iter().map(|raw| raw.parse()).collect();
     let mut order = Vec::with_capacity(ids.len());
     for (i, id) in ids.iter().enumerate() {
         let depth = match id {
@@ -69,7 +82,13 @@ pub fn set_status(conn: &mut Connection, args: SetStatusArgs, today: NaiveDate) 
     for (_, outcome) in outcomes {
         match outcome {
             Outcome::Changed(node) => {
-                let mut line = format!("{} {}  {}", node.id, target.as_str(), node.title);
+                let mut line = format!(
+                    "{} {} -> {}  {}",
+                    node.id,
+                    node.status.as_str(),
+                    target.as_str(),
+                    node.title
+                );
                 if target.is_closed() && node.focus_rank.is_some() {
                     line.push_str("  (taken off the focus list)");
                 }
@@ -121,7 +140,7 @@ pub fn set_status(conn: &mut Connection, args: SetStatusArgs, today: NaiveDate) 
     tx.commit().map_err(db_err)?;
 
     let text = lines.join("\n");
-    if failures == args.ids.len() {
+    if failures == raw_ids.len() {
         Err(text)
     } else {
         Ok(text)
@@ -416,14 +435,15 @@ fn recur(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{IdArg, SettableStatus};
+    use crate::model::SettableStatus;
     use crate::store::add;
     use crate::store::add::tests::args;
     use crate::store::test_support::temp_db;
 
     fn status_args(ids: &[&str], status: SettableStatus) -> SetStatusArgs {
         SetStatusArgs {
-            ids: ids.iter().map(|s| IdArg::Text((*s).to_string())).collect(),
+            id: None,
+            ids: Some(ids.iter().map(|s| IdArg::Text((*s).to_string())).collect()),
             status,
             agent: Some("test".into()),
         }
@@ -442,7 +462,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             out,
-            "SPOKE-3 done  Step\nNext: All steps of SPOKE-2 Project are done. If it is finished too, mark it done with set_status."
+            "SPOKE-3 open -> done  Step\nNext: All steps of SPOKE-2 Project are done. If it is finished too, mark it done with set_status."
         );
         let out = set_status(
             &mut conn,
@@ -493,7 +513,7 @@ mod tests {
             crate::format::today_in(chrono_tz::UTC),
         )
         .unwrap();
-        assert!(out.starts_with("SPOKE-3 dropped  Task"), "{out}");
+        assert!(out.starts_with("SPOKE-3 open -> dropped  Task"), "{out}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -514,7 +534,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             out,
-            "SPOKE-3 done  One\nNext: SPOKE-4 Two, the next step of SPOKE-2 Plan. Claim it before starting."
+            "SPOKE-3 open -> done  One\nNext: SPOKE-4 Two, the next step of SPOKE-2 Plan. Claim it before starting."
         );
         let out = set_status(
             &mut conn,
@@ -592,12 +612,12 @@ mod tests {
         // The reply keeps the order the ids were passed in.
         assert_eq!(
             out,
-            "SPOKE-2 done  Plan\nSPOKE-3 done  Build\nSPOKE-5 done  Ship\nSPOKE-4 done  Wire"
+            "SPOKE-2 open -> done  Plan\nSPOKE-3 open -> done  Build\nSPOKE-5 open -> done  Ship\nSPOKE-4 open -> done  Wire"
         );
         let out = run(&mut conn, &["4", "3", "2"], SettableStatus::Open).unwrap();
         assert_eq!(
             out,
-            "SPOKE-4 open  Wire\nSPOKE-3 open  Build\nSPOKE-2 open  Plan"
+            "SPOKE-4 done -> open  Wire\nSPOKE-3 done -> open  Build\nSPOKE-2 done -> open  Plan"
         );
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -616,7 +636,7 @@ mod tests {
             lines[1].starts_with("SPOKE-3 Build was not dropped: 1 unfinished"),
             "{out}"
         );
-        assert_eq!(lines[2], "SPOKE-5 dropped  Ship");
+        assert_eq!(lines[2], "SPOKE-5 open -> dropped  Ship");
         assert_eq!(status_of(&conn, 3), Status::Open);
         let _ = std::fs::remove_dir_all(dir);
     }

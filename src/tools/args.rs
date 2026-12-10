@@ -5,7 +5,7 @@
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::model::{IdArg, Kind, NumArg, SettableStatus};
+use crate::model::{IdArg, Kind, NumArg, PriorityArg, SettableStatus};
 use crate::recur::RecurArg;
 
 /// One node to create, with optional nested children (a whole plan in one call).
@@ -18,9 +18,8 @@ pub struct NodeSpec {
     pub kind: Option<Kind>,
     /// true if this node's children are steps to do in order (only the first unfinished one is actionable).
     pub ordered: Option<bool>,
-    /// 1 (highest) to 4. Omit to inherit.
-    #[schemars(with = "Option<i64>")]
-    pub priority: Option<NumArg>,
+    /// Priority: 1 urgent, 2 high, 3 normal, 4 low (a number or the word). Omit to inherit.
+    pub priority: Option<PriorityArg>,
     /// Deadline as YYYY-MM-DD.
     pub due: Option<String>,
     /// Hide from the queue until this date, YYYY-MM-DD.
@@ -87,6 +86,9 @@ pub struct GetArgs {
     pub history: Option<bool>,
     /// Show every ancestor in the path (default: the last 3, each with its id, as search shows them).
     pub full_paths: Option<bool>,
+    /// Skip this many outline lines, for the next page of a long outline (default 0); the "+N more" footer says which offset comes next. Notes and history print on the first page only.
+    #[schemars(with = "Option<u32>")]
+    pub offset: Option<NumArg>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -109,9 +111,12 @@ pub struct NextArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SetStatusArgs {
-    /// Node ids, e.g. ["SPOKE-12", "SPOKE-13"].
-    #[schemars(with = "Vec<String>")]
-    pub ids: Vec<IdArg>,
+    /// One node id, e.g. "SPOKE-12". Pass id, ids or both.
+    #[schemars(with = "Option<String>")]
+    pub id: Option<IdArg>,
+    /// Several node ids, e.g. ["SPOKE-12", "SPOKE-13"]. Merged with id; duplicates are dropped.
+    #[schemars(with = "Option<Vec<String>>")]
+    pub ids: Option<Vec<IdArg>>,
     /// "done" (finished), "dropped" (won't do; replaces delete) or "open" (reopen).
     pub status: SettableStatus,
     /// Your agent label, the same all session (e.g. "opus-red"). Optional; it logs who acted and renews your claim. No need to mention it to the user.
@@ -129,9 +134,8 @@ pub struct UpdateArgs {
     pub kind: Option<Kind>,
     /// true if the children are steps in order.
     pub ordered: Option<bool>,
-    /// 1 (highest) to 4; 0 clears it so it inherits again.
-    #[schemars(with = "Option<i64>")]
-    pub priority: Option<NumArg>,
+    /// Priority: 1 urgent, 2 high, 3 normal, 4 low (a number or the word); 0 clears it so it inherits again.
+    pub priority: Option<PriorityArg>,
     /// Deadline YYYY-MM-DD; "" clears it.
     pub due: Option<String>,
     /// Hide until YYYY-MM-DD; "" clears it.

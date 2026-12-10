@@ -147,14 +147,23 @@ pub fn move_node(conn: &mut Connection, args: MoveArgs) -> ToolResult {
     let place = live.iter().position(|s| s.id == id).map_or(0, |i| i + 1);
     let left = (target.id != old_parent && !node.status.is_closed()).then_some(old_parent);
     let hint = move_hint(&tx, &touched, left)?;
+    let origin = if target.id == old_parent {
+        None
+    } else {
+        Some(require(&tx, old_parent)?)
+    };
     tx.commit().map_err(db_err)?;
-    let mut reply = format!(
-        "Moved {id}  {}  (under {} {}, {place} of {})",
-        node.title,
-        target.id,
-        target.title,
-        live.len()
-    );
+    let place_in = format!("{place} of {}", live.len());
+    let mut reply = match origin {
+        Some(from) => format!(
+            "Moved {id}  {}  (from {} {} to {} {}, {place_in})",
+            node.title, from.id, from.title, target.id, target.title
+        ),
+        None => format!(
+            "Moved {id}  {}  (under {} {}, {place_in})",
+            node.title, target.id, target.title
+        ),
+    };
     if let Some(hint) = hint {
         reply.push('\n');
         reply.push_str(&hint);
@@ -222,7 +231,8 @@ mod tests {
         set_status(
             conn,
             SetStatusArgs {
-                ids: vec![IdArg::Text(id.to_string())],
+                id: None,
+                ids: Some(vec![IdArg::Text(id.to_string())]),
                 status,
                 agent: None,
             },
@@ -277,16 +287,25 @@ mod tests {
         add(&mut conn, args(Some(6), "Sweep", Kind::Task)).unwrap(); // 7
 
         let out = mv(&mut conn, json!({"id": 6, "parent": 3})).unwrap();
-        assert_eq!(out, "Moved SPOKE-6  Chores  (under SPOKE-3 Work, 3 of 3)");
+        assert_eq!(
+            out,
+            "Moved SPOKE-6  Chores  (from SPOKE-2 Home to SPOKE-3 Work, 3 of 3)"
+        );
         assert_eq!(order(&conn, 3), [4, 5, 6]);
         assert_eq!(order(&conn, 2), Vec::<i64>::new());
         assert_eq!(order(&conn, 6), [7]);
 
         let out = mv(&mut conn, json!({"id": 6, "parent": "SPOKE-2"})).unwrap();
-        assert_eq!(out, "Moved SPOKE-6  Chores  (under SPOKE-2 Home, 1 of 1)");
+        assert_eq!(
+            out,
+            "Moved SPOKE-6  Chores  (from SPOKE-3 Work to SPOKE-2 Home, 1 of 1)"
+        );
 
         let out = mv(&mut conn, json!({"id": 6, "parent": 3, "after": 4})).unwrap();
-        assert_eq!(out, "Moved SPOKE-6  Chores  (under SPOKE-3 Work, 2 of 3)");
+        assert_eq!(
+            out,
+            "Moved SPOKE-6  Chores  (from SPOKE-2 Home to SPOKE-3 Work, 2 of 3)"
+        );
         assert_eq!(order(&conn, 3), [4, 6, 5]);
         assert_eq!(order(&conn, 6), [7]);
 

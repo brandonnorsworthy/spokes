@@ -174,6 +174,32 @@ pub(crate) fn breadcrumb(ancestors: &[Node]) -> String {
 /// Ancestors shown in a path unless `full_paths` is set (`get` and `search`).
 pub(crate) const SHORT_PATH: usize = 3;
 
+/// Longest ancestor title shown in a path unless `full_paths` is set.
+const PATH_TITLE_MAX: usize = 40;
+
+/// Cuts a title over [`PATH_TITLE_MAX`] characters at a word boundary when one
+/// lies within the last 10 characters, and ends it with `…`.
+pub(crate) fn cut_title(title: &str) -> String {
+    if title.chars().count() <= PATH_TITLE_MAX {
+        return title.to_string();
+    }
+    let head: Vec<char> = title.chars().take(PATH_TITLE_MAX).collect();
+    let cut = match head.iter().rposition(|c| c.is_whitespace()) {
+        Some(i) if i >= PATH_TITLE_MAX - 10 => &head[..i],
+        _ => &head[..],
+    };
+    format!("{}…", cut.iter().collect::<String>().trim_end())
+}
+
+/// One ancestor in a path: `Title (SPOKE-4)`, the title cut unless `full`.
+pub(crate) fn path_entry(title: &str, id: NodeId, full: bool) -> String {
+    if full {
+        format!("{title} ({id})")
+    } else {
+        format!("{} ({id})", cut_title(title))
+    }
+}
+
 /// Joins ancestor entries (top first, root left out) into a path:
 /// `… / Spokes (SPOKE-5) / agent-feedback (SPOKE-182)`. Only the last
 /// [`SHORT_PATH`] unless `full`; `… / ` in front when some were cut.
@@ -190,7 +216,7 @@ pub(crate) fn path_with_ids(ancestors: &[Node], full: bool) -> String {
     let up: Vec<String> = ancestors
         .iter()
         .filter(|a| a.parent_id.is_some())
-        .map(|a| format!("{} ({})", a.title, a.id))
+        .map(|a| path_entry(&a.title, a.id, full))
         .collect();
     join_path(&up, full)
 }

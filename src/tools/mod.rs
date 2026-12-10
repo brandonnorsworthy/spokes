@@ -30,7 +30,7 @@ An ordered parent's children are steps: only the first unfinished one is actiona
 - To find something (\"my server\"), search first, with several keywords at once: names, synonyms, likely spellings. A number or SPOKE-958 finds that node first. Nodes matching more of the rarer words rank first; much weaker matches are left out (match: \"any\" lists them, \"all\" needs every word) and the footer gives the offset for the next page. Each result shows its last 3 ancestors with ids, so you can add under one directly; ask the user only if it is truly ambiguous.
 - Search before adding, so the node lands under the right parent. add refuses a second unfinished node with the same title under one parent and names likely duplicates elsewhere.
 - Write a whole plan in one add with nested children. Give every new node 2 to 5 aliases (synonyms, plain spelling, what you'd call it out loud). Long detail goes in notes, not the title.
-- Priority: level 1-4 (inherits downward) for \"this matters\"; focus for the short ranked top list.
+- Priority: 1 urgent, 2 high, 3 normal, 4 low (inherits downward) for \"this matters\"; focus for the short ranked top list.
 - When the user's own words started a node, pass them exactly as typed in source (never a summary). It is kept apart from notes and only grows (source_append). +source means it exists; get notes: true shows it.
 - +notes means a body exists; read it with get notes: true. Record progress with update notes_append.
 - Before working on a task, claim it so other agents skip it; finish with set_status done, or release it with a note. Pass the same agent label (e.g. opus-red) on every call this session; it renews your claim. Don't mention it to the user.
@@ -104,7 +104,7 @@ impl Spokes {
     }
 
     #[tool(
-        description = "Find nodes by keywords. Pass several at once as alternatives (\"server homelab nas proxmox\"): names, synonyms, likely spellings. Tolerates typos. A node id (958, SPOKE-958) puts that node first. Each result shows its path (last 3 ancestors with ids; full_paths for all). Nodes matching more of the rarer words rank first and much weaker matches are left out (match: \"any\" for all, \"all\" to need every word). Search before adding. type, refinement and tracked filter; with an empty query they list every match. To find leftover work, filter by state (stalled, claimed, in_progress, waiting, open, children_done, under_closed), claimed_by or untouched_days: it also lists tasks under held or waiting parents, with the holder and claim expiry."
+        description = "Find nodes by keywords. Pass several at once as alternatives (\"server homelab nas proxmox\"): names, synonyms, likely spellings. Tolerates typos. A node id (958, SPOKE-958) puts that node first. Each result shows its path (last 3 ancestors with ids, long titles cut; full_paths for all, uncut). Nodes matching more of the rarer words rank first and much weaker matches are left out (match: \"any\" for all, \"all\" to need every word). Search before adding. type, refinement and tracked filter; with an empty query they list every match. To find leftover work, filter by state (stalled, claimed, in_progress, waiting, open, children_done, under_closed), claimed_by or untouched_days: it also lists tasks under held or waiting parents, with the holder and claim expiry."
     )]
     async fn search(&self, Parameters(args): Parameters<SearchArgs>) -> ToolResult {
         let today = today_in(self.tz);
@@ -128,7 +128,7 @@ impl Spokes {
     }
 
     #[tool(
-        description = "Show one node, its path (last 3 ancestors with ids; full_paths for all), who holds it, and an outline of its children (depth levels, default 1). Ordered steps are numbered and the actionable one is marked <- next. Notes only with notes: true; recent history with history: true."
+        description = "Show one node, its path (last 3 ancestors with ids, long titles cut; full_paths for all, uncut), who created, claimed and finished it and when, who holds it, and an outline of its children (depth levels, default 1). Ordered steps are numbered and the actionable one is marked <- next. Notes only with notes: true; recent history with history: true. A long outline ends with the offset for the next page."
     )]
     async fn get(&self, Parameters(args): Parameters<GetArgs>) -> ToolResult {
         let tz = self.tz;
@@ -136,21 +136,21 @@ impl Spokes {
     }
 
     #[tool(
-        description = "Create a task or area under a parent (default: the root), or a whole plan in one call via nested children (set ordered: true on the parent for sequential steps). To add several nodes under a parent that already exists, pass parent and children and leave title out: they go in in order, in one call, and the reply lists each new id. Returns the created tree: each new node's id, kind and title, indented by depth. before or after (a sibling id) places the new node next to it, and then parent may be omitted; without either it goes last. Include 2 to 5 aliases. A second unfinished node with the same title (case and punctuation ignored) under the same parent is refused, naming the one that exists; the reply lists likely duplicates elsewhere. Optional type (bug, feature, chore, idea, epic, spike) and refinement (idea, brainstormed, understood, planned, ready) per node, and tracked: true to mark one the user follows. A field add does not take (status, position...) is refused by name and nothing is created."
+        description = "Create a task or area under a parent (default: the root), or a whole plan in one call via nested children (set ordered: true on the parent for sequential steps). To add several nodes under a parent that already exists, pass parent and children and leave title out: they go in in order, in one call, and the reply lists each new id. Returns the created tree: each new node's id, kind and title, indented by depth. before or after (a sibling id) places the new node next to it, and then parent may be omitted; without either it goes last. Include 2 to 5 aliases. A second unfinished node with the same title (case and punctuation ignored) under the same parent is refused, naming the one that exists; the reply lists likely duplicates elsewhere. Priority is 1 urgent, 2 high, 3 normal, 4 low (or the word). Optional type (bug, feature, chore, idea, epic, spike) and refinement (idea, brainstormed, understood, planned, ready) per node, and tracked: true to mark one the user follows. A field add does not take (status, position...) is refused by name and nothing is created."
     )]
     async fn add(&self, Parameters(args): Parameters<AddArgs>) -> ToolResult {
         self.run(move |c| store::add(c, args)).await
     }
 
     #[tool(
-        description = "Change a node's fields (title, kind, ordered, priority, type, refinement, tracked, due, defer_until, aliases), replace its notes, append to them with notes_append, or append the user's words with source_append (the source itself is never replaced)."
+        description = "Change a node's fields (title, kind, ordered, priority, type, refinement, tracked, due, defer_until, aliases), replace its notes, append to them with notes_append, or append the user's words with source_append (the source itself is never replaced). The reply lists each change as old -> new. Priority: 1 urgent, 2 high, 3 normal, 4 low, or the word; 0 clears it."
     )]
     async fn update(&self, Parameters(args): Parameters<UpdateArgs>) -> ToolResult {
         self.run(move |c| store::update(c, args)).await
     }
 
     #[tool(
-        description = "Mark nodes done, dropped (won't do; there is no delete) or open (reopen). A node closes (done or dropped) only when nothing under it is unfinished: finish, drop or move what is under it first, or pass those ids in the same call; the refusal lists them and says which are claimed or waiting. Close only what is really finished or no longer wanted. Reopening needs the nodes above it open too (pass them together). Areas can be dropped but never done. A repeating task marked done comes back with its next due date; dropping it stops it."
+        description = "Mark nodes (id, or ids for several) done, dropped (won't do; there is no delete) or open (reopen). A node closes (done or dropped) only when nothing under it is unfinished: finish, drop or move what is under it first, or pass those ids in the same call; the refusal lists them and says which are claimed or waiting. Close only what is really finished or no longer wanted. Reopening needs the nodes above it open too (pass them together). Areas can be dropped but never done. A repeating task marked done comes back with its next due date; dropping it stops it. Each reply line shows the change, e.g. SPOKE-12 open -> done."
     )]
     async fn set_status(&self, Parameters(args): Parameters<SetStatusArgs>) -> ToolResult {
         let today = today_in(self.tz);
@@ -159,7 +159,7 @@ impl Spokes {
 
     #[tool(
         name = "move",
-        description = "Reparent a node (parent) and/or reorder it among its siblings (before or after a sibling id). Its id and children come with it."
+        description = "Reparent a node (parent) and/or reorder it among its siblings (before or after a sibling id). Its id and children come with it. The reply names the old and new parent."
     )]
     async fn move_node(&self, Parameters(args): Parameters<MoveArgs>) -> ToolResult {
         self.run(move |c| store::move_node(c, args)).await

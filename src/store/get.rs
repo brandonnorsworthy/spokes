@@ -14,6 +14,8 @@ use crate::tools::args::GetArgs;
 const MAX_DEPTH: i64 = 10;
 /// Cap on outline lines so a huge subtree stays cheap to read.
 const MAX_LINES: usize = 60;
+/// Furthest outline line a page may start at.
+const MAX_OFFSET: i64 = 100_000;
 /// Events shown by `history: true`, newest first.
 const HISTORY_LINES: i64 = 10;
 
@@ -26,6 +28,16 @@ pub fn get(conn: &Connection, args: GetArgs, tz: Tz) -> ToolResult {
     let depth = match &args.depth {
         Some(d) => d.parse("depth")?.clamp(1, MAX_DEPTH),
         None => 1,
+    };
+    let offset = match &args.offset {
+        Some(o) => {
+            let o = o.parse("offset")?;
+            if !(0..=MAX_OFFSET).contains(&o) {
+                return Err(format!("offset must be 0 to {MAX_OFFSET}."));
+            }
+            o as usize
+        }
+        None => 0,
     };
     let node = require(conn, id)?;
 
@@ -41,6 +53,9 @@ pub fn get(conn: &Connection, args: GetArgs, tz: Tz) -> ToolResult {
         } else {
             path
         });
+    }
+    if let Some(line) = life_line(conn, &node, tz)? {
+        out.push(line);
     }
     if let Some(line) = claim_line(&node, tz) {
         out.push(line);
@@ -62,16 +77,18 @@ pub fn get(conn: &Connection, args: GetArgs, tz: Tz) -> ToolResult {
         capped: 0,
         dropped: 0,
         today,
+        skip: offset,
     };
     outline.walk(&tree, &node, 1, above_due);
-    if outline.lines.is_empty() && outline.capped == 0 && outline.dropped == 0 {
+    if offset == 0 && outline.lines.is_empty() && outline.capped == 0 && outline.dropped == 0 {
         out.push("  (no children)".to_string());
     }
+    let next_offset = offset + outline.lines.len();
     out.append(&mut outline.lines);
     if outline.capped > 0 {
         out.push(format!(
-            "(+{} more not shown. Use get on a child, or a smaller depth.)",
-            outline.capped
+            "(+{} more not shown. Pass offset: {} for the next page, or get a child.)",
+            outline.capped, next_offset
         ));
     }
     if deeper > 0 {
@@ -83,7 +100,7 @@ pub fn get(conn: &Connection, args: GetArgs, tz: Tz) -> ToolResult {
         out.push(format!("({} dropped not shown)", outline.dropped));
     }
 
-    if args.notes.unwrap_or(false) {
+    if offset == 0 && args.notes.unwrap_or(false) {
         let source: Option<String> = conn
             .query_row(
                 "SELECT source FROM nodes WHERE id = ?1",
@@ -111,7 +128,7 @@ pub fn get(conn: &Connection, args: GetArgs, tz: Tz) -> ToolResult {
             None => out.push("(no notes)".to_string()),
         }
     }
-    if args.history.unwrap_or(false) {
+    if offset == 0 && args.history.unwrap_or(false) {
         out.push("HISTORY (newest first)".to_string());
         out.extend(history(conn, id, tz)?);
     }
@@ -138,6 +155,111 @@ fn local_date(timestamp: &str, tz: Tz) -> String {
         Ok(t) => t.with_timezone(&tz).date_naive().to_string(),
         Err(_) => timestamp.to_string(),
     }
+}
+
+/// `Created 2026-11-23 by opus-x. Claimed 2026-12-01 14:02 by sonnet-a. Done 2026-12-02 09:10
+/// by sonnet-a, 19h 8m after first claim.` Built from `created_at`, `completed_at` and the
+/// `created`, `claimed` and `status` events; parts that do not apply are left out.
+fn life_line(conn: &Connection, node: &Node, tz: Tz) -> Result<Option<String>, String> {
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT at, agent, type, detail FROM events
+             WHERE node_id = ?1 AND type IN ('created', 'claimed', 'status') ORDER BY id",
+        )
+        .map_err(db_err)?;
+    let events: Vec<(String, Option<String>, String, Option<String>)> = stmt
+        .query_map(params![node.id.0], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .and_then(|r| r.collect())
+        .map_err(db_err)?;
+    let completed_at: Option<String> = conn
+        .query_row(
+            "SELECT completed_at FROM nodes WHERE id = ?1",
+            params![node.id.0],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+    let by = |agent: &Option<String>| match agent {
+        Some(a) if !a.is_empty() => format!(" by {a}"),
+        _ => String::new(),
+    };
+    let mut parts = vec![format!(
+        "Created {}{}.",
+        local_date(&node.created_at, tz),
+        events
+            .iter()
+            .find(|e| e.2 == "created")
+            .map(|e| by(&e.1))
+            .unwrap_or_default()
+    )];
+    // Renewals are logged as claims too; only a real (re)claim counts.
+    let claims: Vec<_> = events
+        .iter()
+        .filter(|e| e.2 == "claimed" && !e.3.as_deref().is_some_and(|d| d.starts_with("renewed")))
+        .collect();
+    if let Some(last) = claims.last() {
+        let count = if claims.len() > 1 {
+            format!(" ({} claims)", claims.len())
+        } else {
+            String::new()
+        };
+        parts.push(format!(
+            "Claimed {}{}{count}.",
+            local_minute(&last.0, tz),
+            by(&last.1)
+        ));
+    }
+    let ending = |word: &str| {
+        let suffix = format!("-> {word}");
+        events
+            .iter()
+            .rev()
+            .find(|e| e.2 == "status" && e.3.as_deref().is_some_and(|d| d.ends_with(&suffix)))
+    };
+    match node.status {
+        Status::Done => {
+            let event = ending("done");
+            let at = completed_at.or_else(|| event.map(|e| e.0.clone()));
+            if let Some(at) = at {
+                let agent = event.map(|e| by(&e.1)).unwrap_or_default();
+                let after = claims
+                    .first()
+                    .and_then(|c| elapsed(&c.0, &at))
+                    .map(|d| format!(", {d} after first claim"))
+                    .unwrap_or_default();
+                parts.push(format!("Done {}{agent}{after}.", local_minute(&at, tz)));
+            }
+        }
+        Status::Dropped => {
+            if let Some(e) = ending("dropped") {
+                parts.push(format!("Dropped {}{}.", local_date(&e.0, tz), by(&e.1)));
+            }
+        }
+        _ => {}
+    }
+    Ok(Some(parts.join(" ")))
+}
+
+/// `2026-12-01 14:02` in the user's time zone.
+fn local_minute(timestamp: &str, tz: Tz) -> String {
+    match chrono::DateTime::parse_from_rfc3339(timestamp) {
+        Ok(t) => t.with_timezone(&tz).format("%Y-%m-%d %H:%M").to_string(),
+        Err(_) => timestamp.to_string(),
+    }
+}
+
+/// `19h 8m`, `2d 3h`, `8m`, `under 1m`: the time from `from` to `to`.
+fn elapsed(from: &str, to: &str) -> Option<String> {
+    let a = chrono::DateTime::parse_from_rfc3339(from).ok()?;
+    let b = chrono::DateTime::parse_from_rfc3339(to).ok()?;
+    let mins = (b - a).num_minutes();
+    Some(match mins {
+        m if m < 1 => "under 1m".to_string(),
+        m if m < 60 => format!("{m}m"),
+        m if m < 24 * 60 => format!("{}h {}m", m / 60, m % 60),
+        m => format!("{}d {}h", m / (24 * 60), m % (24 * 60) / 60),
+    })
 }
 
 /// Who holds the node, what it waits on, or that a question was answered.
@@ -275,6 +397,8 @@ struct Outline {
     capped: usize,
     dropped: usize,
     today: NaiveDate,
+    /// Outline lines still to skip before printing starts (the page offset).
+    skip: usize,
 }
 
 impl Outline {
@@ -304,7 +428,9 @@ impl Outline {
                 continue;
             }
             number += 1;
-            if self.lines.len() >= MAX_LINES {
+            if self.skip > 0 {
+                self.skip -= 1;
+            } else if self.lines.len() >= MAX_LINES {
                 self.capped += 1;
             } else {
                 let bullet = if parent.ordered {
@@ -331,6 +457,14 @@ mod tests {
     use crate::store::add::tests::args;
     use crate::store::test_support::temp_db;
 
+    /// The output without the dated "Created ..." line, so exact comparisons stay stable.
+    fn no_life(out: String) -> String {
+        out.lines()
+            .filter(|l| !l.starts_with("Created "))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     fn get_args(id: Option<i64>, depth: Option<i64>) -> GetArgs {
         GetArgs {
             id: id.map(IdArg::Number),
@@ -338,7 +472,35 @@ mod tests {
             notes: None,
             history: None,
             full_paths: None,
+            offset: None,
         }
+    }
+
+    #[test]
+    fn long_ancestor_titles_are_cut_with_ids_unless_full_paths() {
+        let (mut conn, dir) = temp_db("get-long-path");
+        let long_a = "Alpha ancestor with a very long descriptive title indeed";
+        let long_b = "Supercalifragilisticexpialidocious_and_more_without_spaces";
+        add(&mut conn, args(None, long_a, Kind::Area)).unwrap(); // 2
+        add(&mut conn, args(Some(2), long_b, Kind::Task)).unwrap(); // 3
+        add(&mut conn, args(Some(3), "Short", Kind::Task)).unwrap(); // 4
+        let own = "Own title that is also well over forty characters long";
+        add(&mut conn, args(Some(4), own, Kind::Task)).unwrap(); // 5
+        let out = get(&conn, get_args(Some(5), None), chrono_tz::UTC).unwrap();
+        let path = out.lines().nth(1).unwrap();
+        assert_eq!(
+            path,
+            "Alpha ancestor with a very long… (SPOKE-2) / Supercalifragilisticexpialidocious_and_m… (SPOKE-3) / Short (SPOKE-4)"
+        );
+        assert!(out.lines().next().unwrap().contains(own));
+        let mut a = get_args(Some(5), None);
+        a.full_paths = Some(true);
+        let out = get(&conn, a, chrono_tz::UTC).unwrap();
+        assert_eq!(
+            out.lines().nth(1).unwrap(),
+            format!("{long_a} (SPOKE-2) / {long_b} (SPOKE-3) / Short (SPOKE-4)")
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -384,7 +546,7 @@ mod tests {
         for t in ["Home", "Work", "Hobbies"] {
             add(&mut conn, args(None, t, Kind::Area)).unwrap();
         }
-        let out = get(&conn, get_args(None, None), chrono_tz::UTC).unwrap();
+        let out = no_life(get(&conn, get_args(None, None), chrono_tz::UTC).unwrap());
         assert_eq!(
             out,
             "SPOKE-1 area  To do\n  - SPOKE-2 area  Home\n  - SPOKE-3 area  Work\n  - SPOKE-4 area  Hobbies"
@@ -402,18 +564,21 @@ mod tests {
         add(&mut conn, p).unwrap();
         add(&mut conn, args(Some(3), "Step one", Kind::Task)).unwrap();
         add(&mut conn, args(Some(3), "Step two", Kind::Task)).unwrap();
-        let out = get(
-            &conn,
-            GetArgs {
-                id: Some(IdArg::Text("SPOKE-3".into())),
-                depth: None,
-                notes: Some(true),
-                history: None,
-                full_paths: None,
-            },
-            chrono_tz::UTC,
-        )
-        .unwrap();
+        let out = no_life(
+            get(
+                &conn,
+                GetArgs {
+                    id: Some(IdArg::Text("SPOKE-3".into())),
+                    depth: None,
+                    notes: Some(true),
+                    history: None,
+                    full_paths: None,
+                    offset: None,
+                },
+                chrono_tz::UTC,
+            )
+            .unwrap(),
+        );
         assert_eq!(
             out,
             "SPOKE-3 task ordered (0/2) +notes  Deploy\nHobbies (SPOKE-2)\n  1. SPOKE-4 open  Step one  <- next\n  2. SPOKE-5 open  Step two\nNOTES\nplan"
@@ -426,6 +591,122 @@ mod tests {
         let (conn, dir) = temp_db("get-missing");
         let err = get(&conn, get_args(Some(42), None), chrono_tz::UTC).unwrap_err();
         assert!(err.starts_with("SPOKE-42 does not exist"), "{err}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn life_line_shows_creator_claims_and_elapsed_time() {
+        let (mut conn, dir) = temp_db("get-life");
+        let mut a = args(None, "Fresh", Kind::Task);
+        a.agent = Some("opus-x".into());
+        add(&mut conn, a).unwrap(); // 2
+        add(&mut conn, args(None, "Worked", Kind::Task)).unwrap(); // 3
+        let life = |conn: &Connection, id| {
+            get(conn, get_args(Some(id), None), chrono_tz::UTC)
+                .unwrap()
+                .lines()
+                .find(|l| l.starts_with("Created "))
+                .unwrap()
+                .to_string()
+        };
+        // Never claimed: only the created part, with its agent.
+        let today = crate::db::now()[..10].to_string();
+        assert_eq!(life(&conn, 2), format!("Created {today} by opus-x."));
+        // Unknown agent: just the date.
+        conn.execute("DELETE FROM events WHERE node_id = 3", [])
+            .unwrap();
+        assert_eq!(life(&conn, 3), format!("Created {today}."));
+
+        // Two claims and a finish, with times set by hand.
+        conn.execute(
+            "UPDATE nodes SET created_at = '2026-11-23T08:00:00Z', status = 'done',
+                    completed_at = '2026-12-02T09:10:00Z' WHERE id = 3",
+            [],
+        )
+        .unwrap();
+        for (at, agent, kind, detail) in [
+            ("2026-11-23T08:00:00Z", "opus-x", "created", "Worked"),
+            (
+                "2026-12-01T14:02:00Z",
+                "sonnet-a",
+                "claimed",
+                "until 2026-12-01T18:02:00Z",
+            ),
+            (
+                "2026-12-01T15:00:00Z",
+                "sonnet-a",
+                "claimed",
+                "renewed until 2026-12-01T19:00:00Z",
+            ),
+            (
+                "2026-12-01T20:00:00Z",
+                "sonnet-b",
+                "claimed",
+                "took over from sonnet-a; until x",
+            ),
+            (
+                "2026-12-02T09:10:00Z",
+                "sonnet-b",
+                "status",
+                "in_progress -> done",
+            ),
+        ] {
+            conn.execute(
+                "INSERT INTO events (node_id, at, agent, type, detail) VALUES (3, ?1, ?2, ?3, ?4)",
+                params![at, agent, kind, detail],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            life(&conn, 3),
+            "Created 2026-11-23 by opus-x. Claimed 2026-12-01 20:00 by sonnet-b (2 claims). Done 2026-12-02 09:10 by sonnet-b, 19h 8m after first claim."
+        );
+        // Dropped.
+        conn.execute("UPDATE nodes SET status = 'dropped' WHERE id = 3", [])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO events (node_id, at, agent, type, detail) VALUES (3, '2026-12-03T10:00:00Z', 'opus-x', 'status', 'in_progress -> dropped')",
+            [],
+        )
+        .unwrap();
+        assert!(
+            life(&conn, 3).ends_with("Dropped 2026-12-03 by opus-x."),
+            "{}",
+            life(&conn, 3)
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn offset_pages_the_outline_without_gaps_and_keeps_step_numbers() {
+        let (mut conn, dir) = temp_db("get-page");
+        let mut p = args(None, "Big", Kind::Task);
+        p.node.ordered = Some(true);
+        add(&mut conn, p).unwrap(); // 2
+        for i in 1..=70 {
+            add(&mut conn, args(Some(2), &format!("Step {i}"), Kind::Task)).unwrap();
+        }
+        let page = |offset: Option<i64>| {
+            let mut a = get_args(Some(2), None);
+            a.notes = Some(true);
+            a.offset = offset.map(NumArg::Number);
+            get(&conn, a, chrono_tz::UTC).unwrap()
+        };
+        let one = page(None);
+        assert!(
+            one.contains(
+                "(+10 more not shown. Pass offset: 60 for the next page, or get a child.)"
+            ),
+            "{one}"
+        );
+        assert!(one.contains("NOTES") || one.contains("(no notes)"));
+        let two = page(Some(60));
+        assert!(!two.contains("more not shown"), "{two}");
+        assert!(two.contains("  61. SPOKE-63 open  Step 61"), "{two}");
+        assert!(two.contains("  70. SPOKE-72 open  Step 70"), "{two}");
+        assert!(!two.contains("open  Step 60"), "{two}");
+        assert!(!two.contains("(no notes)"), "{two}");
+        assert!(two.starts_with(one.lines().next().unwrap()));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -445,13 +726,13 @@ mod tests {
             crate::format::today_in(chrono_tz::UTC),
         )
         .unwrap();
-        let out = get(&conn, get_args(Some(2), None), chrono_tz::UTC).unwrap();
+        let out = no_life(get(&conn, get_args(Some(2), None), chrono_tz::UTC).unwrap());
         let lines: Vec<&str> = out.lines().collect();
         assert_eq!(lines.len(), 2 + 60 + 3, "{out}");
         assert_eq!(
             &lines[62..],
             [
-                "(+9 more not shown. Use get on a child, or a smaller depth.)",
+                "(+9 more not shown. Pass offset: 60 for the next page, or get a child.)",
                 "(+1 more below depth 1. Pass a larger depth, or get a child.)",
                 "(1 dropped not shown)"
             ]

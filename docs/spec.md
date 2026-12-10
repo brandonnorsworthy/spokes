@@ -68,7 +68,7 @@ Everything is a node, and a node is a title plus a parent plus a handful of opti
 | `ordered` | Whether this node's children are sequential steps or an unordered set |
 | `position` | Where the node sits among its siblings |
 | `status` | `open`, `in_progress`, `waiting`, `done`, `dropped` |
-| `priority` | Coarse level 1 to 4. Unset nodes inherit the nearest ancestor's level |
+| `priority` | Coarse level 1 urgent, 2 high, 3 normal, 4 low (tools take the number or the word). Unset nodes inherit the nearest ancestor's level |
 | `focus_rank` | Optional place on the short global "top priorities" list |
 | `due`, `defer_until` | Deadline, and "do not show me this before" |
 | `recur` | Repeat rule, for example every 2 weeks after completion |
@@ -93,7 +93,7 @@ Areas only ever use `open` and `dropped`. That covers "infinitely in progress": 
 
 You described both, and they do different jobs, so the design keeps both:
 
-- **Level** (1 to 4) is cheap to set when capturing something: "this is important". It inherits downward, so marking a project level 1 covers its steps.
+- **Level** (1 urgent, 2 high, 3 normal, 4 low) is cheap to set when capturing something: "this is important". It inherits downward, so marking a project level 1 covers its steps.
 - **Focus list** is the explicit ranked list: this project is number 1, that one is number 2. It can point at a node at any depth. It stays short on purpose, around 10 entries, and `next` warns when it grows past that.
 
 ### What counts as actionable
@@ -169,7 +169,7 @@ Twelve tools with flat arguments. The count is deliberately small: every tool's 
 | `search` | Find nodes by keywords, or list work by state | `query`, `scope`, `include_done`, `tracked`, `state`, `claimed_by`, `untouched_days` |
 | `add` | Create a node, or a whole nested plan in one call; without `title`, add `children` under an existing parent | `parent`, `title`, optional fields (`tracked`), `before` or `after`, `children[]` |
 | `update` | Change fields, replace or append notes | `id`, fields (`tracked`), `notes_append` |
-| `set_status` | Mark done, dropped or reopened; nothing closes over unfinished work | `ids[]`, `status` |
+| `set_status` | Mark done, dropped or reopened; nothing closes over unfinished work | `id` or `ids[]`, `status` |
 | `move` | Reparent or reorder | `id`, `parent`, `before` or `after` |
 | `focus` | Place a node on, or remove it from, the global ranked list | `id`, `rank` or `before`/`after` |
 | `claim` | Take a task; hides it from the queue | `id`, `agent`, `lease_minutes` |

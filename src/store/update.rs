@@ -12,7 +12,8 @@ use super::{
     require, touch,
 };
 use crate::db::now;
-use crate::model::{Kind, Refinement, Status, WorkType};
+use crate::model::{Kind, Node, Refinement, Status, WorkType, priority_label};
+use crate::recur::Rule;
 use crate::tools::args::UpdateArgs;
 
 pub fn update(conn: &mut Connection, args: UpdateArgs) -> ToolResult {
@@ -158,6 +159,29 @@ pub fn update(conn: &mut Connection, args: UpdateArgs) -> ToolResult {
         }
     }
 
+    // The stored refinement, which a closed node keeps but does not show.
+    let (old_aliases, old_refinement): (Option<String>, Option<String>) = tx
+        .query_row(
+            "SELECT aliases, refinement FROM nodes WHERE id = ?1",
+            params![id.0],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(db_err)?;
+    let old_notes_len = tx
+        .query_row(
+            "SELECT length(body) FROM notes WHERE node_id = ?1",
+            params![id.0],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()
+        .map_err(db_err)?
+        .unwrap_or(0);
+    let append_len = append.as_ref().map(|t| t.chars().count());
+    let source_len = source_append.as_ref().map(|t| t.chars().count());
+    let new_notes_len = replace_notes
+        .as_ref()
+        .map(|n| n.as_ref().map_or(0, |b| b.chars().count()));
+
     let now = now();
     if !sets.is_empty() {
         let assignments: Vec<String> = sets
@@ -271,7 +295,31 @@ pub fn update(conn: &mut Connection, args: UpdateArgs) -> ToolResult {
     touch(&tx, id, &now).map_err(db_err)?;
     renew_leases(&tx, id, agent.as_deref(), &now).map_err(db_err)?;
     let after = require(&tx, id)?;
-    let mut reply = format!("Updated {id}  {}  ({detail})", after.title);
+    // The stored refinement, which a closed node keeps but does not show.
+    let (new_aliases, new_refinement): (Option<String>, Option<String>) = tx
+        .query_row(
+            "SELECT aliases, refinement FROM nodes WHERE id = ?1",
+            params![id.0],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(db_err)?;
+    let diff = Diff {
+        old: &node,
+        new: &after,
+        args: &args,
+        inherited: inherited_priority(&tx, id)?,
+        aliases: (old_aliases, new_aliases),
+        refinement: (old_refinement, new_refinement),
+        notes: (old_notes_len, new_notes_len, append_len),
+        source_len,
+    };
+    let mut reply = format!("Updated {id} {}: {}", after.title, diff.describe());
+    if matches!(&args.refinement, Some(r) if !r.trim().is_empty())
+        && let Some(line) = crate::hints::hint(&crate::hints::Action::Refined { node: &after })
+    {
+        reply.push('\n');
+        reply.push_str(&line);
+    }
     if args.notes_append.is_some() {
         let held_above = agent.as_deref().is_some_and(|a| {
             ancestors(&tx, id).is_ok_and(|up| {
@@ -293,6 +341,140 @@ pub fn update(conn: &mut Connection, args: UpdateArgs) -> ToolResult {
     }
     tx.commit().map_err(db_err)?;
     Ok(reply)
+}
+
+/// The nearest ancestor that sets a priority: where an unset one is inherited from.
+fn inherited_priority(conn: &Connection, id: crate::model::NodeId) -> Result<Option<Node>, String> {
+    Ok(ancestors(conn, id)?
+        .into_iter()
+        .rev()
+        .find(|a| a.priority.is_some()))
+}
+
+/// Cuts a title for a reply: about 60 characters, then `…`.
+fn cut_title(title: &str) -> String {
+    match title.char_indices().nth(TITLE_CUT) {
+        Some((at, _)) => format!("{}…", title[..at].trim_end()),
+        None => title.to_string(),
+    }
+}
+
+const TITLE_CUT: usize = 60;
+
+/// What an update changed, as `old -> new` per field, for the reply.
+struct Diff<'a> {
+    old: &'a Node,
+    new: &'a Node,
+    args: &'a UpdateArgs,
+    inherited: Option<Node>,
+    aliases: (Option<String>, Option<String>),
+    refinement: (Option<String>, Option<String>),
+    /// Old length, new length when replaced or cleared, and the length appended.
+    notes: (i64, Option<usize>, Option<usize>),
+    source_len: Option<usize>,
+}
+
+impl Diff<'_> {
+    fn describe(&self) -> String {
+        let (old, new, args) = (self.old, self.new, self.args);
+        let mut parts: Vec<String> = Vec::new();
+        let none = |v: Option<String>| v.unwrap_or_else(|| "none".to_string());
+        let mut field = |name: &str, before: String, after: String| {
+            parts.push(if before == after {
+                format!("{name} {after} (unchanged)")
+            } else {
+                format!("{name} {before} -> {after}")
+            });
+        };
+        if args.title.is_some() {
+            field(
+                "title",
+                format!("\"{}\"", cut_title(&old.title)),
+                format!("\"{}\"", cut_title(&new.title)),
+            );
+        }
+        if args.kind.is_some() {
+            field(
+                "kind",
+                old.kind.as_str().to_string(),
+                new.kind.as_str().to_string(),
+            );
+        }
+        if args.ordered.is_some() {
+            field("ordered", old.ordered.to_string(), new.ordered.to_string());
+        }
+        if args.priority.is_some() {
+            let label = |n: &Node| n.priority.map(priority_label);
+            let after = match (new.priority, &self.inherited) {
+                (Some(p), _) => priority_label(p),
+                (None, Some(from)) => format!(
+                    "inherits {} from {}",
+                    priority_label(from.priority.unwrap_or(0)),
+                    from.id
+                ),
+                (None, None) => "none".to_string(),
+            };
+            field("priority", none(label(old)), after);
+        }
+        if args.due.is_some() {
+            field("due", none(old.due_at.clone()), none(new.due_at.clone()));
+        }
+        if args.defer_until.is_some() {
+            field(
+                "defer_until",
+                none(old.defer_until.clone()),
+                none(new.defer_until.clone()),
+            );
+        }
+        if args.aliases.is_some() {
+            let list = |a: &Option<String>| {
+                format!(
+                    "[{}]",
+                    a.as_deref()
+                        .map_or(String::new(), |a| a.replace('\n', ", "))
+                )
+            };
+            field("aliases", list(&self.aliases.0), list(&self.aliases.1));
+        }
+        if args.recur.is_some() {
+            let rule = |r: &Option<String>| {
+                none(
+                    r.as_deref()
+                        .map(|r| Rule::from_json(r).map_or_else(|| r.to_string(), Rule::describe)),
+                )
+            };
+            field("recur", rule(&old.recur), rule(&new.recur));
+        }
+        if args.work_type.is_some() {
+            let name = |t: Option<WorkType>| none(t.map(|t| t.as_str().to_string()));
+            field("type", name(old.work_type), name(new.work_type));
+        }
+        if args.refinement.is_some() {
+            field(
+                "refinement",
+                none(self.refinement.0.clone()),
+                none(self.refinement.1.clone()),
+            );
+        }
+        if args.tracked.is_some() {
+            field(
+                "tracked",
+                old.tracked_at.is_some().to_string(),
+                new.tracked_at.is_some().to_string(),
+            );
+        }
+        let (old_len, new_len, appended) = self.notes;
+        match (new_len, appended) {
+            (Some(0), _) => parts.push(format!("notes cleared ({old_len} chars)")),
+            (Some(n), _) => parts.push(format!("notes replaced ({old_len} -> {n} chars)")),
+            (None, Some(n)) => parts.push(format!("notes +{n} chars")),
+            (None, None) => {}
+        }
+        if let Some(n) = self.source_len {
+            parts.push(format!("source +{n} chars"));
+        }
+        parts.join("; ")
+    }
 }
 
 /// Only tasks repeat, and never as a step of an ordered parent (see `recur_step_error`).
@@ -434,7 +616,8 @@ mod tests {
         set_status(
             conn,
             SetStatusArgs {
-                ids: vec![IdArg::Text(id.to_string())],
+                id: None,
+                ids: Some(vec![IdArg::Text(id.to_string())]),
                 status,
                 agent: None,
             },
@@ -453,11 +636,14 @@ mod tests {
             json!({"id": "SPOKE-2", "title": "  New title  "}),
         )
         .unwrap();
-        assert_eq!(out, "Updated SPOKE-2  New title  (title)");
+        assert_eq!(
+            out,
+            "Updated SPOKE-2 New title: title \"Task\" -> \"New title\""
+        );
         assert_eq!(row(&conn, 2).0, "New title");
 
         let out = up(&mut conn, json!({"id": 2, "ordered": true})).unwrap();
-        assert_eq!(out, "Updated SPOKE-2  New title  (ordered)");
+        assert_eq!(out, "Updated SPOKE-2 New title: ordered false -> true");
         assert!(row(&conn, 2).1);
         up(&mut conn, json!({"id": 2, "ordered": false})).unwrap();
         assert!(!row(&conn, 2).1);
@@ -475,7 +661,10 @@ mod tests {
         assert_eq!(row(&conn, 2).3, None);
 
         let out = up(&mut conn, json!({"id": 2, "defer_until": "2027-01-05"})).unwrap();
-        assert_eq!(out, "Updated SPOKE-2  New title  (defer_until)");
+        assert_eq!(
+            out,
+            "Updated SPOKE-2 New title: defer_until none -> 2027-01-05"
+        );
         assert_eq!(row(&conn, 2).4.as_deref(), Some("2027-01-05"));
         up(&mut conn, json!({"id": 2, "defer_until": ""})).unwrap();
         assert_eq!(row(&conn, 2).4, None);
@@ -497,12 +686,28 @@ mod tests {
             json!({"id": 2, "title": "Multi", "priority": 1, "due": "2026-11-20"}),
         )
         .unwrap();
-        assert_eq!(out, "Updated SPOKE-2  Multi  (title, priority, due)");
+        assert_eq!(
+            out,
+            "Updated SPOKE-2 Multi: title \"New title\" -> \"Multi\"; priority none -> 1 urgent; due none -> 2026-11-20"
+        );
         let r = row(&conn, 2);
         assert_eq!(
             (r.0.as_str(), r.2, r.3.as_deref()),
             ("Multi", Some(1), Some("2026-11-20"))
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn refinement_on_a_closed_node_echoes_the_stored_value() {
+        let (mut conn, dir) = temp_db("up-closed-ref");
+        add(&mut conn, args(None, "Task", Kind::Task)).unwrap(); // 2
+        conn.execute("UPDATE nodes SET status = 'done' WHERE id = 2", [])
+            .unwrap();
+        let out = up(&mut conn, json!({"id": 2, "refinement": "idea"})).unwrap();
+        assert_eq!(out, "Updated SPOKE-2 Task: refinement none -> idea");
+        let out = up(&mut conn, json!({"id": 2, "refinement": "idea"})).unwrap();
+        assert_eq!(out, "Updated SPOKE-2 Task: refinement idea (unchanged)");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -523,7 +728,10 @@ mod tests {
             json!({"id": 2, "type": "Bug", "refinement": "Planned"}),
         )
         .unwrap();
-        assert_eq!(out, "Updated SPOKE-2  Task  (type, refinement)");
+        assert_eq!(
+            out,
+            "Updated SPOKE-2 Task: type none -> bug; refinement none -> planned\nNext: ready means an agent can claim it and start."
+        );
         assert_eq!(ts(&conn), (Some("bug".into()), Some("planned".into())));
         up(
             &mut conn,
@@ -538,7 +746,7 @@ mod tests {
         let out = up(&mut conn, json!({"id": 2, "type": " ", "refinement": ""})).unwrap();
         assert_eq!(
             out,
-            "Updated SPOKE-2  Task  (type cleared, refinement cleared)"
+            "Updated SPOKE-2 Task: type chore -> none; refinement ready -> none"
         );
         assert_eq!(ts(&conn), (None, None));
         let detail: String = conn
@@ -564,7 +772,7 @@ mod tests {
         };
         assert_eq!(tracked(&conn), None);
         let out = up(&mut conn, json!({"id": 2, "tracked": true})).unwrap();
-        assert_eq!(out, "Updated SPOKE-2  Task  (tracked)");
+        assert_eq!(out, "Updated SPOKE-2 Task: tracked false -> true");
         let first = tracked(&conn).unwrap();
         conn.execute(
             "UPDATE nodes SET tracked_at = '2020-01-01T00:00:00Z' WHERE id = 2",
@@ -575,7 +783,7 @@ mod tests {
         assert_eq!(tracked(&conn).as_deref(), Some("2020-01-01T00:00:00Z"));
         assert!(first.as_str() > "2020");
         let out = up(&mut conn, json!({"id": 2, "tracked": false})).unwrap();
-        assert_eq!(out, "Updated SPOKE-2  Task  (untracked)");
+        assert_eq!(out, "Updated SPOKE-2 Task: tracked true -> false");
         assert_eq!(tracked(&conn), None);
         let detail: String = conn
             .query_row(
@@ -621,7 +829,7 @@ mod tests {
         let out = up(&mut conn, json!({"id": 2, "notes_append": "  first  "})).unwrap();
         assert_eq!(
             out,
-            "Updated SPOKE-2  Task  (notes appended)\nNext: Recording progress? Claim it so other agents skip it."
+            "Updated SPOKE-2 Task: notes +5 chars\nNext: Recording progress? Claim it so other agents skip it."
         );
         assert_eq!(notes_row(&conn, 2).as_deref(), Some("first"));
 
@@ -638,7 +846,7 @@ mod tests {
 
         // Replace.
         let out = up(&mut conn, json!({"id": 2, "notes": "replaced"})).unwrap();
-        assert_eq!(out, "Updated SPOKE-2  Task  (notes replaced)");
+        assert_eq!(out, "Updated SPOKE-2 Task: notes replaced (13 -> 8 chars)");
         assert_eq!(notes_row(&conn, 2).as_deref(), Some("replaced"));
 
         // Replace when there were no notes at all.
@@ -648,7 +856,7 @@ mod tests {
 
         // Empty string clears: the row is deleted.
         let out = up(&mut conn, json!({"id": 2, "notes": ""})).unwrap();
-        assert_eq!(out, "Updated SPOKE-2  Task  (notes cleared)");
+        assert_eq!(out, "Updated SPOKE-2 Task: notes cleared (8 chars)");
         assert_eq!(notes_row(&conn, 2), None);
         assert!(!get_text(&conn, 2, false).contains("+notes"));
         assert!(get_text(&conn, 2, true).contains("(no notes)"));
@@ -669,7 +877,7 @@ mod tests {
         // task -> area under an area: ok.
         let out = up(&mut conn, json!({"id": 3, "kind": "area"}));
         // 3 holds a task child, which is not an area problem for kind=area.
-        assert_eq!(out.unwrap(), "Updated SPOKE-3  Chores  (kind)");
+        assert_eq!(out.unwrap(), "Updated SPOKE-3 Chores: kind task -> area");
         // Now 4 sits under an area; flip it back and verify the refusals.
         up(&mut conn, json!({"id": 3, "kind": "task"})).unwrap();
 

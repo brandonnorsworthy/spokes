@@ -103,6 +103,53 @@ impl NumArg {
     }
 }
 
+/// A priority as a tool argument: the level 1 to 4 (or 0 to clear on update), or its name:
+/// "urgent", "high", "normal", "low" ("medium" counts as high).
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(untagged)]
+#[schemars(inline)]
+pub enum PriorityArg {
+    Number(i64),
+    Text(String),
+}
+
+impl PriorityArg {
+    pub fn parse(&self) -> Result<i64, String> {
+        let text = match self {
+            PriorityArg::Number(n) => return Ok(*n),
+            PriorityArg::Text(s) => s.trim().to_lowercase(),
+        };
+        if let Ok(n) = text.parse::<i64>() {
+            return Ok(n);
+        }
+        match text.as_str() {
+            "urgent" => Ok(1),
+            "high" | "medium" => Ok(2),
+            "normal" => Ok(3),
+            "low" => Ok(4),
+            _ => Err(format!(
+                "priority '{}' is not a level. Use 1 urgent, 2 high, 3 normal, 4 low (a number or the word).",
+                text
+            )),
+        }
+    }
+}
+
+/// The name of a priority level 1 to 4.
+pub fn priority_name(level: i64) -> &'static str {
+    match level {
+        1 => "urgent",
+        2 => "high",
+        3 => "normal",
+        _ => "low",
+    }
+}
+
+/// `2 high`, for replies that say what a priority is.
+pub fn priority_label(level: i64) -> String {
+    format!("{level} {}", priority_name(level))
+}
+
 /// `area` holds work forever and never finishes; `task` can be finished.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -380,6 +427,11 @@ mod tests {
         assert!(IdArg::Number(-1).parse().is_err());
         assert_eq!(NumArg::Text(" 5 ".into()).parse("depth"), Ok(5));
         assert!(NumArg::Text("five".into()).parse("depth").is_err());
+        assert_eq!(PriorityArg::Text(" Urgent ".into()).parse(), Ok(1));
+        assert_eq!(PriorityArg::Text("MEDIUM".into()).parse(), Ok(2));
+        assert_eq!(PriorityArg::Text("3".into()).parse(), Ok(3));
+        assert_eq!(PriorityArg::Number(4).parse(), Ok(4));
+        assert!(PriorityArg::Text("whenever".into()).parse().is_err());
     }
 
     #[test]

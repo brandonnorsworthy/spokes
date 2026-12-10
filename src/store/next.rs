@@ -97,11 +97,9 @@ pub fn next(conn: &Connection, args: NextArgs, today: NaiveDate) -> ToolResult {
         },
     );
 
-    if queue.needs_you.len() + queue.focus.len() + queue.work.len() == 0 {
-        return Ok(format!(
-            "Nothing actionable under {} {}. Add a task with add.",
-            scope.id, scope.title
-        ));
+    let listed_before_filter = queue.needs_you.len() + queue.focus.len() + queue.work.len();
+    if listed_before_filter == 0 {
+        return Ok(nothing_listed(&tree, &scope, today, 0, &filter));
     }
 
     // The filters look at each line's own node, before anything is sorted or limited.
@@ -110,11 +108,12 @@ pub fn next(conn: &Connection, args: NextArgs, today: NaiveDate) -> ToolResult {
         queue.focus.retain(|i| filter.matches(&i.node));
         queue.work.retain(|i| filter.matches(&i.node));
         if queue.needs_you.len() + queue.focus.len() + queue.work.len() == 0 {
-            return Ok(format!(
-                "Nothing under {} {} matches {}.",
-                scope.id,
-                scope.title,
-                filter.describe()
+            return Ok(nothing_listed(
+                &tree,
+                &scope,
+                today,
+                listed_before_filter,
+                &filter,
             ));
         }
     }
@@ -283,6 +282,129 @@ pub fn next(conn: &Connection, args: NextArgs, today: NaiveDate) -> ToolResult {
     Ok(out.join("\n"))
 }
 
+/// The reply when `next` has no line to show: what is hiding work under `scope`, counted over
+/// its unfinished tasks. `filtered` is how many lines only the type/refinement filter removed.
+fn nothing_listed(
+    tree: &Tree,
+    scope: &Node,
+    today: NaiveDate,
+    filtered: usize,
+    filter: &Filter,
+) -> String {
+    let mut hidden = Hidden::default();
+    hidden.tally(tree, scope.id, today, &now(), None);
+    // Each reason is one entry here: a later release adds `N blocked` as one more.
+    let mut reasons: Vec<String> = Vec::new();
+    if hidden.claimed > 0 {
+        reasons.push(format!(
+            "{} claimed by others (search state: claimed)",
+            hidden.claimed
+        ));
+    }
+    if let Some(earliest) = &hidden.earliest_defer {
+        reasons.push(format!(
+            "{} deferred (earliest {earliest})",
+            hidden.deferred
+        ));
+    }
+    if hidden.waiting > 0 {
+        reasons.push(format!("{} waiting on the user", hidden.waiting));
+    }
+    if filtered > 0 && filter.is_set() {
+        reasons.push(format!(
+            "{filtered} open but filtered out by {}",
+            filter.names()
+        ));
+    }
+    if reasons.is_empty() {
+        return if tree.unfinished_tasks(scope.id) == 0 {
+            format!(
+                "Nothing unfinished under {} {}. Add a task with add.",
+                scope.id, scope.title
+            )
+        } else if filter.is_set() {
+            format!(
+                "Nothing under {} {} matches {}.",
+                scope.id,
+                scope.title,
+                filter.describe()
+            )
+        } else {
+            format!(
+                "Nothing actionable under {} {}. Add a task with add.",
+                scope.id, scope.title
+            )
+        };
+    }
+    let head = if filter.is_set() && filtered > 0 {
+        format!(
+            "Nothing under {} {} matches {}.",
+            scope.id,
+            scope.title,
+            filter.describe()
+        )
+    } else {
+        format!("Nothing actionable under {} {}.", scope.id, scope.title)
+    };
+    format!("{head} Hiding work: {}.", reasons.join("; "))
+}
+
+/// Unfinished tasks that keep `next` from listing work, by reason.
+#[derive(Default)]
+struct Hidden {
+    claimed: usize,
+    deferred: usize,
+    earliest_defer: Option<String>,
+    waiting: usize,
+}
+
+impl Hidden {
+    /// Counts the unfinished tasks beneath `parent`. A task that is claimed, waiting or
+    /// deferred is counted once and its subtree is not looked into. `until` is the day an
+    /// ancestor is deferred to, if it is.
+    fn tally(
+        &mut self,
+        tree: &Tree,
+        parent: NodeId,
+        today: NaiveDate,
+        now: &str,
+        until: Option<&str>,
+    ) {
+        for kid in tree.kids(parent) {
+            let own = kid
+                .defer_until
+                .as_deref()
+                .filter(|d| parse_date(d).is_some_and(|d| d > today))
+                .map(|d| &d[..10]);
+            let until = match (own, until) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            };
+            let is_task = kid.kind == Kind::Task;
+            match kid.status {
+                Status::InProgress if kid.claim_expires.as_deref().is_some_and(|e| e > now) => {
+                    self.claimed += usize::from(is_task);
+                    continue;
+                }
+                Status::Waiting => {
+                    self.waiting += usize::from(is_task);
+                    continue;
+                }
+                _ => {}
+            }
+            match until {
+                Some(day) if is_task => {
+                    self.deferred += 1;
+                    if self.earliest_defer.as_deref().is_none_or(|e| day < e) {
+                        self.earliest_defer = Some(day.to_string());
+                    }
+                }
+                _ => self.tally(tree, kid.id, today, now, until),
+            }
+        }
+    }
+}
+
 /// The `type` and `refinement` filters of `next`. A node matches on its own values only.
 struct Filter {
     work_type: Option<WorkType>,
@@ -297,6 +419,15 @@ impl Filter {
     fn matches(&self, n: &Node) -> bool {
         self.work_type.is_none_or(|t| n.work_type == Some(t))
             && self.refinement.is_none_or(|s| n.refinement == Some(s))
+    }
+
+    /// `type/refinement`, naming only the filters given.
+    fn names(&self) -> &'static str {
+        match (self.work_type, self.refinement) {
+            (Some(_), Some(_)) => "type/refinement",
+            (Some(_), None) => "type",
+            _ => "refinement",
+        }
     }
 
     /// `type bug, refinement planned`, naming only the filters given.
@@ -457,6 +588,14 @@ impl Tree {
         self.children.get(&id).map_or(&[], Vec::as_slice)
     }
 
+    /// Unfinished tasks anywhere beneath `id`.
+    fn unfinished_tasks(&self, id: NodeId) -> usize {
+        self.kids(id)
+            .iter()
+            .map(|k| usize::from(k.kind == Kind::Task) + self.unfinished_tasks(k.id))
+            .sum()
+    }
+
     /// The first actionable step beneath a work item, for the `next:` hint. An ordered
     /// node offers only its first unfinished child; an unordered one, its first open one.
     fn next_step(&self, id: NodeId, ordered: bool, today: NaiveDate) -> Option<&Node> {
@@ -615,7 +754,7 @@ mod tests {
                 crate::format::today_in(chrono_tz::UTC)
             )
             .unwrap(),
-            "Nothing actionable under SPOKE-1 To do. Add a task with add."
+            "Nothing unfinished under SPOKE-1 To do. Add a task with add."
         );
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -626,12 +765,12 @@ mod tests {
         add(&mut conn, args(None, "Home", Kind::Area)).unwrap(); // 2
         let mut project = args(Some(2), "Fix garage", Kind::Task); // 3
         project.node.ordered = Some(true);
-        project.node.priority = Some(crate::model::NumArg::Number(2));
+        project.node.priority = Some(crate::model::PriorityArg::Number(2));
         add(&mut conn, project).unwrap();
         add(&mut conn, args(Some(3), "Buy parts", Kind::Task)).unwrap(); // 4
         add(&mut conn, args(Some(3), "Install", Kind::Task)).unwrap(); // 5
         let mut urgent = args(Some(2), "Pay bill", Kind::Task); // 6
-        urgent.node.priority = Some(crate::model::NumArg::Number(1));
+        urgent.node.priority = Some(crate::model::PriorityArg::Number(1));
         add(&mut conn, urgent).unwrap();
         add(&mut conn, args(Some(2), "Someday", Kind::Task)).unwrap(); // 7
 
@@ -686,14 +825,14 @@ mod tests {
         add(&mut conn, args(None, "Second area", Kind::Area)).unwrap(); // 3
         // Oldest task in the second area; a deeper task with a level in the first.
         let mut early = args(Some(3), "In second", Kind::Task); // 4
-        early.node.priority = Some(crate::model::NumArg::Number(2));
+        early.node.priority = Some(crate::model::PriorityArg::Number(2));
         add(&mut conn, early).unwrap();
         add(&mut conn, args(Some(2), "Project", Kind::Task)).unwrap(); // 5
         let mut deep = args(Some(5), "Deep in first", Kind::Task); // 6
-        deep.node.priority = Some(crate::model::NumArg::Number(2));
+        deep.node.priority = Some(crate::model::PriorityArg::Number(2));
         add(&mut conn, deep).unwrap();
         let mut late = args(Some(2), "Late in first", Kind::Task); // 7
-        late.node.priority = Some(crate::model::NumArg::Number(2));
+        late.node.priority = Some(crate::model::PriorityArg::Number(2));
         add(&mut conn, late).unwrap();
         let out = next(
             &conn,
@@ -812,11 +951,95 @@ mod tests {
         let (conn, dir) = typed_tree("next-none");
         assert_eq!(
             run(&conn, Some("chore"), Some("ready")).unwrap(),
-            "Nothing under SPOKE-1 To do matches type chore, refinement ready."
+            "Nothing under SPOKE-1 To do matches type chore, refinement ready. Hiding work: 3 open but filtered out by type/refinement."
         );
         assert_eq!(
             run(&conn, Some("chore"), None).unwrap(),
-            "Nothing under SPOKE-1 To do matches type chore."
+            "Nothing under SPOKE-1 To do matches type chore. Hiding work: 3 open but filtered out by type."
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn nothing(conn: &Connection) -> String {
+        next(
+            conn,
+            next_args(None, None),
+            crate::format::today_in(chrono_tz::UTC),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn all_claimed_says_so_and_points_at_search() {
+        let (mut conn, dir) = temp_db("next-claimed");
+        add(&mut conn, args(None, "Home", Kind::Area)).unwrap(); // 2
+        for t in ["A", "B"] {
+            add(&mut conn, args(Some(2), t, Kind::Task)).unwrap(); // 3, 4
+        }
+        conn.execute(
+            "UPDATE nodes SET status = 'in_progress', claimed_by = 'x',
+                    claim_expires = '2999-01-01T00:00:00Z' WHERE id IN (3, 4)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            nothing(&conn),
+            "Nothing actionable under SPOKE-1 To do. Hiding work: 2 claimed by others (search state: claimed)."
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn deferred_and_waiting_are_counted_with_earliest_date() {
+        let (mut conn, dir) = temp_db("next-deferred");
+        add(&mut conn, args(None, "Home", Kind::Area)).unwrap(); // 2
+        for t in ["A", "B", "C"] {
+            add(&mut conn, args(Some(2), t, Kind::Task)).unwrap(); // 3, 4, 5
+        }
+        conn.execute_batch(
+            "UPDATE nodes SET defer_until = '2999-12-20' WHERE id = 3;
+             UPDATE nodes SET defer_until = '2999-06-01' WHERE id = 4;",
+        )
+        .unwrap();
+        // A waiting task is listed (it needs the user), so it does not hide anything.
+        conn.execute(
+            "UPDATE nodes SET status = 'waiting', claimed_by = 'x', waiting_on = 'q' WHERE id = 5",
+            [],
+        )
+        .unwrap();
+        assert!(
+            nothing(&conn).starts_with("NEEDS YOU"),
+            "{}",
+            nothing(&conn)
+        );
+        // Once that is out of the way, only the deferral hides work.
+        conn.execute("UPDATE nodes SET status = 'done' WHERE id = 5", [])
+            .unwrap();
+        assert_eq!(
+            nothing(&conn),
+            "Nothing actionable under SPOKE-1 To do. Hiding work: 2 deferred (earliest 2999-06-01)."
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn nothing_unfinished_in_scope_says_so() {
+        let (mut conn, dir) = temp_db("next-none-left");
+        add(&mut conn, args(None, "Home", Kind::Area)).unwrap(); // 2
+        add(&mut conn, args(Some(2), "Old", Kind::Task)).unwrap(); // 3
+        add(&mut conn, args(None, "Work", Kind::Area)).unwrap(); // 4
+        add(&mut conn, args(Some(4), "Live", Kind::Task)).unwrap(); // 5
+        conn.execute("UPDATE nodes SET status = 'done' WHERE id = 3", [])
+            .unwrap();
+        let out = next(
+            &conn,
+            next_args(Some(2), None),
+            crate::format::today_in(chrono_tz::UTC),
+        )
+        .unwrap();
+        assert_eq!(
+            out,
+            "Nothing unfinished under SPOKE-2 Home. Add a task with add."
         );
         let _ = std::fs::remove_dir_all(dir);
     }
