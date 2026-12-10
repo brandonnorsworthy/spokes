@@ -146,6 +146,17 @@ CREATE TABLE events (                              -- append-only history
   detail  TEXT
 );
 
+CREATE TABLE links (                               -- schema 8; never deleted, removed_at marks a removed link
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  from_id    INTEGER NOT NULL REFERENCES nodes(id),  -- the blocker, or the node a related link was made on
+  to_id      INTEGER NOT NULL REFERENCES nodes(id),  -- the node that waits
+  type       TEXT NOT NULL,                          -- blocks|related
+  created_at TEXT NOT NULL,
+  agent      TEXT,
+  removed_at TEXT,
+  removed_by TEXT
+);
+
 CREATE VIRTUAL TABLE node_fts USING fts5(
   title, aliases, notes, tokenize = 'trigram'
 );
@@ -156,7 +167,8 @@ Notes on the choices:
 - **Fractional positions** let an agent insert between two siblings, or reorder the focus list, by writing one row instead of renumbering many.
 - **AUTOINCREMENT** is what guarantees an ID is never handed out twice, even after rows are dropped.
 - **`touched_at` bubbles up.** Any change to a node updates its ancestors too, so staleness of a whole project is one column read.
-- **Links wait for v1.1** as a fourth table (`from_id`, `to_id`, `type`). That is where "blocks" and "related to" live.
+- **Links** are a fourth table (schema 8): `links (id, from_id, to_id, type, created_at, agent, removed_at, removed_by)` with `type` `blocks` or `related`. A `blocks` row from B to A means B blocks A (A waits on B); a `related` row is stored once, from the node the call was made on. At most one active link per pair and type (related counts both directions). Removing one sets `removed_at`; nothing is deleted. `update` writes them (`blocked_by`, `blocks`, `related`, `unlink`), `add` takes `blocked_by` and `related` for new nodes; each change logs a `linked` or `unlinked` event on both nodes. A link to itself, to an unknown id, or one that would make a cycle of waiting (including a node waiting on something inside it, or a child on its parent) is refused with nothing written.
+- **Blocked** means an active `blocks` link points at the task, or at an ancestor, from a node that is not done or dropped. `next` (and its FOCUS section) skip blocked tasks, counting them in the empty-queue reason; `search state: blocked` lists them; node lines show `blocked`. A blocked task can be claimed (the reply says what blocks it) but `set_status done` is refused until its blockers are done or dropped (`dropped` is allowed), which makes a node blocked by several parts a gate. Closing a blocker says what it unblocks.
 
 ## MCP tool surface
 
@@ -341,7 +353,7 @@ Five milestones reach a complete v1; each one leaves you with something usable.
 ### After v1
 
 - **Auth and multiple users.** OAuth on the MCP endpoint, every query filtered by the `user_id` that is already on each row, verified agent identities.
-- **Links.** Blocks and related-to between any two nodes, with blocked tasks held out of the queue.
+- **Links** (done, schema 8). Blocks and related-to between any two nodes, with blocked tasks held out of the queue.
 - **Notifications.** A push or message when something lands in Needs you, so a stalled agent does not wait for you to ask.
 - **A read-only web view** of the tree, for the moments when you want to look rather than ask.
 - **Semantic search**, only if aliases and trigrams turn out not to be enough.

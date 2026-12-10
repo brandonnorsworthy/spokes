@@ -108,6 +108,8 @@ struct Meta {
     claim_expires: Option<String>,
     defer_until: Option<String>,
     touched_at: String,
+    /// Waits on an unfinished blocker, its own or an ancestor's.
+    blocked: bool,
     /// Something at any depth beneath it is neither done nor dropped.
     open_below: bool,
     /// A direct child is done.
@@ -219,10 +221,12 @@ enum State {
     ChildrenDone,
     /// Unfinished under a done or dropped node, where no other listing shows it (SPOKE-345).
     UnderClosed,
+    /// Waiting on an unfinished blocker, its own or an ancestor's (links, SPOKE-236).
+    Blocked,
 }
 
 impl State {
-    const ALL: [State; 7] = [
+    const ALL: [State; 8] = [
         State::Stalled,
         State::Claimed,
         State::InProgress,
@@ -230,6 +234,7 @@ impl State {
         State::Open,
         State::ChildrenDone,
         State::UnderClosed,
+        State::Blocked,
     ];
 
     fn as_str(self) -> &'static str {
@@ -241,6 +246,7 @@ impl State {
             State::Waiting => "waiting",
             State::ChildrenDone => "children_done",
             State::UnderClosed => "under_closed",
+            State::Blocked => "blocked",
         }
     }
 
@@ -534,6 +540,7 @@ fn matches_work(m: &Meta, filters: Filters<'_>) -> bool {
         State::Waiting => m.status == Status::Waiting,
         State::ChildrenDone => m.done_child && !m.open_below,
         State::UnderClosed => m.closed_above.is_some(),
+        State::Blocked => m.blocked,
     });
     // A claim or a question names its holder; a released or reopened task has none.
     let holder = filters.claimed_by.is_none_or(|who| {
@@ -935,6 +942,9 @@ fn result_line(
     if node.status != Status::Open {
         flags.push(node.status.as_str().to_string());
     }
+    if node.blocked && node.kind == Kind::Task {
+        flags.push("blocked".to_string());
+    }
     if let Some(level) = effective_level(meta, node.id) {
         flags.push(format!("p{level}"));
     }
@@ -1158,11 +1168,13 @@ fn score(id: NodeId, doc: &Doc, kws: &[String], phrase: &str) -> Option<Hit> {
 
 fn load_meta(conn: &Connection) -> Result<HashMap<NodeId, Meta>, String> {
     let mut stmt = conn
-        .prepare_cached(
-            "SELECT id, parent_id, title, status, priority, work_type, refinement, tracked_at,
-                    kind, claimed_by, claim_expires, defer_until, touched_at
-             FROM nodes WHERE user_id = ?1",
-        )
+        .prepare_cached(concat!(
+            "SELECT n.id, n.parent_id, n.title, n.status, n.priority, n.work_type, n.refinement,
+                        n.tracked_at, n.kind, n.claimed_by, n.claim_expires, n.defer_until,
+                        n.touched_at, ",
+            blocked_sql!("n"),
+            " FROM nodes n WHERE n.user_id = ?1"
+        ))
         .map_err(db_err)?;
     let mut meta: HashMap<NodeId, Meta> = stmt
         .query_map(params![DEFAULT_USER], |r| {
@@ -1190,6 +1202,7 @@ fn load_meta(conn: &Connection) -> Result<HashMap<NodeId, Meta>, String> {
                     claim_expires: r.get(10)?,
                     defer_until: r.get(11)?,
                     touched_at: r.get(12)?,
+                    blocked: r.get(13)?,
                     open_below: false,
                     done_child: false,
                     closed_above: None,

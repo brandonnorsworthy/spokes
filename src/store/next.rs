@@ -293,12 +293,17 @@ fn nothing_listed(
 ) -> String {
     let mut hidden = Hidden::default();
     hidden.tally(tree, scope.id, today, &now(), None);
-    // Each reason is one entry here: a later release adds `N blocked` as one more.
     let mut reasons: Vec<String> = Vec::new();
     if hidden.claimed > 0 {
         reasons.push(format!(
             "{} claimed by others (search state: claimed)",
             hidden.claimed
+        ));
+    }
+    if hidden.blocked > 0 {
+        reasons.push(format!(
+            "{} blocked (search state: blocked)",
+            hidden.blocked
         ));
     }
     if let Some(earliest) = &hidden.earliest_defer {
@@ -356,6 +361,7 @@ struct Hidden {
     deferred: usize,
     earliest_defer: Option<String>,
     waiting: usize,
+    blocked: usize,
 }
 
 impl Hidden {
@@ -391,6 +397,10 @@ impl Hidden {
                     continue;
                 }
                 _ => {}
+            }
+            if kid.blocked {
+                self.blocked += usize::from(is_task);
+                continue;
             }
             match until {
                 Some(day) if is_task => {
@@ -605,7 +615,7 @@ impl Tree {
                 .as_deref()
                 .and_then(parse_date)
                 .is_some_and(|d| d > today);
-            if kid.status == Status::Open && !deferred {
+            if kid.status == Status::Open && !deferred && !kid.blocked {
                 if self.kids(kid.id).is_empty() {
                     if kid.kind == Kind::Task {
                         return Some(kid);
@@ -683,6 +693,10 @@ impl Queue {
                     continue;
                 }
                 _ => {}
+            }
+            // Work that waits on an unfinished blocker, or sits under such a node, is not offered.
+            if kid.blocked {
+                continue;
             }
             if kid
                 .defer_until

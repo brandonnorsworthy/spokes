@@ -44,6 +44,18 @@ TRACKED (what the user follows)
   update tracked: true when the user asks to track a node; tracked: false stops it. search tracked: true
   lists them. It changes nothing about status, priority, focus or next.
 
+LINKS (blocks and related)
+  One task waiting on another elsewhere in the tree: update the waiting one with blocked_by: [\"SPOKE-39\"]
+  (or update the other with blocks: [...]). Plain connections: related: [...]. add takes blocked_by and
+  related too. unlink: [ids] removes every link between this node and each id (the history keeps it).
+  A task is blocked while any node that blocks it, or blocks a parent above it, is not done or dropped.
+  next and its FOCUS section skip blocked tasks; search state: blocked lists them; the line says blocked.
+  A blocked task can be claimed, but set_status done on it is refused until its blockers are done or
+  dropped (dropped is allowed): finish them, or unlink if the dependency no longer holds. A node
+  blocked by several parts is a gate: it closes only when all are done. Closing a blocker says what it
+  unblocks. get prints \"Blocked by:\", \"Blocks:\" and \"Related:\" lines with each status (\"Blocked by 2 of
+  3 still open:\" for several). A link to itself, to an unknown id or one that makes a cycle is refused.
+
 STRUCTURE
   Everything is one tree; each node has one parent. A parent with ordered: true holds steps and only the
   first unfinished step is actionable (marked <- next). A project is simply a task with children.
@@ -70,7 +82,8 @@ FINDING LEFTOVER WORK
   query out and pass state: stalled (a claim ran out), claimed (a live claim), in_progress (both),
   waiting (on the user), open (nobody holds it), children_done (nothing open beneath, a subtask
   done, the task itself unfinished) or under_closed (unfinished under a done or dropped task, which
-  only older data can have: move it, close it or reopen what is above). claimed_by lists what one
+  only older data can have: move it, close it or reopen what is above) or blocked (waiting on an
+  unfinished blocker; next counts these when it lists nothing). claimed_by lists what one
   agent label holds; untouched_days the tasks idle that long. scope narrows it, filters combine, and each line names the holder and the
   expiry. When you finish work, search for other open nodes it covers and close them or note them.
 
@@ -114,6 +127,7 @@ READING A LINE
   +notes             a notes body exists; get notes: true reads it.
   +source            the user's original words are kept; get notes: true shows them.
   tracked            the user follows it (get adds \"Tracked since DATE\").
+  blocked            a task waiting on an unfinished blocker (its own, or a parent's): next skips it.
   unplanned          an open task with no children and no notes, so nobody has written anything down
                      for it yet. Not a refinement value, and never shown on areas, repeating tasks or
                      ordered steps.

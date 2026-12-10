@@ -132,7 +132,7 @@ All of them, plus backup and restore, the read-only JSON API and development not
 | Phase | Scope | Status |
 | --- | --- | --- |
 | M0–M4 | Tree, nested plans, ranked `next`, fuzzy search, priorities and focus, claims and questions, due dates, recurrence, deferral, backups | ✅ Done |
-| After v1 | Read-only JSON API for [Spokes View](https://github.com/brandonnorsworthy/spokes-view) ✅; auth and multiple users, links between nodes, notifications, semantic search | 🚧 In progress |
+| After v1 | Read-only JSON API for [Spokes View](https://github.com/brandonnorsworthy/spokes-view) ✅; links between nodes (blocks, related) ✅; auth and multiple users, notifications, semantic search | 🚧 In progress |
 
 The full product spec is [`docs/spec.md`](docs/spec.md).
 

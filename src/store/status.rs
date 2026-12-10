@@ -7,7 +7,7 @@
 use rusqlite::{Connection, params};
 
 use super::{
-    ToolResult, ancestors, children, clean_agent, db_err, load, log_event, log_event_before,
+    ToolResult, ancestors, children, clean_agent, db_err, links, load, log_event, log_event_before,
     renew_leases, require, touch,
 };
 use chrono::NaiveDate;
@@ -70,11 +70,16 @@ pub fn set_status(conn: &mut Connection, args: SetStatusArgs, today: NaiveDate) 
         order.sort();
     }
     let mut outcomes = Vec::with_capacity(ids.len());
+    // Blockers closed in this same call do not hold a node up.
+    let batch: Vec<NodeId> = ids
+        .iter()
+        .filter_map(|id| id.as_ref().ok().copied())
+        .collect();
     for (_, i) in order {
         let id = ids[i].clone();
         outcomes.push((
             i,
-            change_one(&tx, id, target, agent.as_deref(), &now, today)?,
+            change_one(&tx, id, target, agent.as_deref(), &now, today, &batch)?,
         ));
     }
     // The reply lists them as they were asked for.
@@ -137,6 +142,17 @@ pub fn set_status(conn: &mut Connection, args: SetStatusArgs, today: NaiveDate) 
             }
         }
     }
+    // Nodes that waited on what this call closed: freed, or still held by other blockers.
+    if target.is_closed() && !changed.is_empty() {
+        let closed: Vec<NodeId> = changed.iter().map(|n| n.id).collect();
+        let (freed, still) = links::after_close(&tx, &closed)?;
+        if let Some(line) = hints::hint(&hints::Action::Unblocked {
+            freed: &freed,
+            still: &still,
+        }) {
+            lines.push(line);
+        }
+    }
     tx.commit().map_err(db_err)?;
 
     let text = lines.join("\n");
@@ -174,6 +190,7 @@ fn change_one(
     agent: Option<&str>,
     now: &str,
     today: NaiveDate,
+    batch: &[NodeId],
 ) -> Result<Outcome, String> {
     let id = match id {
         Ok(id) => id,
@@ -202,6 +219,15 @@ fn change_one(
         )));
     }
 
+    if target == Status::Done {
+        let waiting: Vec<Node> = links::unfinished_blockers(conn, id)?
+            .into_iter()
+            .filter(|b| !batch.contains(&b.id))
+            .collect();
+        if !waiting.is_empty() {
+            return Ok(Outcome::Refused(blocked_refusal(&node, &waiting)));
+        }
+    }
     if target.is_closed() {
         let mut open = Vec::new();
         open_below(conn, id, &mut open)?;
@@ -243,6 +269,25 @@ fn change_one(
     touch(conn, id, now).map_err(db_err)?;
     renew_leases(conn, id, agent, now).map_err(db_err)?;
     Ok(Outcome::Changed(Box::new(node)))
+}
+
+/// Why a node cannot be marked done: it waits on unfinished nodes.
+fn blocked_refusal(node: &Node, blockers: &[Node]) -> String {
+    let mut named: Vec<String> = blockers
+        .iter()
+        .take(LISTED_OPEN)
+        .map(|b| format!("{} {} ({})", b.id, short_title(&b.title), b.status.as_str()))
+        .collect();
+    if blockers.len() > LISTED_OPEN {
+        named.push(format!("+{} more", blockers.len() - LISTED_OPEN));
+    }
+    format!(
+        "{} {} was not marked done: it is blocked by {}. Finish {} first, or update unlink if the dependency no longer holds. dropped is allowed.",
+        node.id,
+        node.title,
+        named.join(", "),
+        if blockers.len() == 1 { "that" } else { "those" }
+    )
 }
 
 /// Why a node cannot close yet: what is unfinished under it, who is on any of it, and what
