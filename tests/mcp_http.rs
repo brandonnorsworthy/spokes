@@ -209,13 +209,13 @@ async fn walking_skeleton_over_http() {
         assert!(out.starts_with("Added SPOKE-"), "{out}");
     }
     assert_eq!(
-        mcp.ok("get", json!({"id": "SPOKE-1"})).await,
+        no_created(&mcp.ok("get", json!({"id": "SPOKE-1"})).await),
         "SPOKE-1 area  To do\n  - SPOKE-2 area  Home\n  - SPOKE-3 area  Work\n  - SPOKE-4 area  Hobbies"
     );
     // No work listed, so no claim footer.
     assert_eq!(
         mcp.ok("next", json!({})).await,
-        "Nothing actionable under SPOKE-1 To do. Add a task with add."
+        "Nothing unfinished under SPOKE-1 To do. Add a task with add."
     );
 
     // A task shows up in the queue and leaves it when done; bare numeric ids work.
@@ -447,7 +447,10 @@ async fn tree_over_http() {
                 4. SPOKE-9 open  Push and run the deployment\n  \
                 5. SPOKE-10 open  Verify in production\n  \
                 6. SPOKE-11 open  Retro";
-    assert_eq!(mcp.ok("get", json!({"id": "SPOKE-5"})).await, plan);
+    assert_eq!(
+        no_created(&mcp.ok("get", json!({"id": "SPOKE-5"})).await),
+        plan
+    );
 
     // Call 3: finish step 1; the reply and the outline both point at step 2.
     assert_eq!(
@@ -472,7 +475,7 @@ async fn tree_over_http() {
     );
 
     // Depth: the root outline grows one level per step and says what it left out.
-    let d1 = mcp.ok("get", json!({})).await;
+    let d1 = no_created(&mcp.ok("get", json!({})).await);
     assert_eq!(
         d1,
         "SPOKE-1 area  To do\n  - SPOKE-2 area  Hobbies\n(+9 more below depth 1. Pass a larger depth, or get a child.)"
@@ -4458,4 +4461,12 @@ async fn refinement_hint_after_update_over_http() {
     assert_eq!(out, "Updated SPOKE-3 Thing: refinement none -> idea");
     off.shutdown().await;
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A `get` reply without its dated "Created ..." line, so exact comparisons stay stable.
+fn no_created(out: &str) -> String {
+    out.lines()
+        .filter(|l| !l.starts_with("Created "))
+        .collect::<Vec<_>>()
+        .join("\n")
 }

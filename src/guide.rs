@@ -63,7 +63,8 @@ HOW AN AGENT WORKS A TASK
   under an existing node (a plan for a task that exists), pass parent and children with no title.
 
 FINDING LEFTOVER WORK
-  next is a queue: it hides what sits under a held or waiting parent. search lists all of it. Leave
+  next is a queue: it hides what sits under a held or waiting parent. search lists all of it. When next lists
+  nothing it says what hides work (\"Hiding work: 2 claimed by others (search state: claimed)\"). Leave
   query out and pass state: stalled (a claim ran out), claimed (a live claim), in_progress (both),
   waiting (on the user), open (nobody holds it), children_done (nothing open beneath, a subtask
   done, the task itself unfinished) or under_closed (unfinished under a done or dropped task, which
@@ -91,7 +92,9 @@ SEARCHING
   any keyword, match: \"all\" only nodes with every keyword. \"(matched 2 of 3: a, b)\" says which words a
   partial match had. \"+N more ... Pass offset: 10\" gives the next page. Paths (in search
   and get) show the last 3 ancestors with ids (\"… / Spokes (SPOKE-5) / agent-feedback (SPOKE-182)\");
-  full_paths: true shows all.
+  Ancestor titles over 40 chars are cut with \"…\" (ids stay whole). full_paths: true shows all, uncut.
+  get: a long outline ends \"+N more not shown. Pass offset: 60\"; get with that offset is the next page.
+  get also prints one line of who and when: \"Created 2026-11-23 by opus-x. Claimed 2026-12-01 14:02 by sonnet-a. Done 2026-12-02 09:10 by sonnet-a, 19h 8m after first claim.\"
 
 READING A LINE
   A node line is: id, kind or status, then flags, then the title. Flags, in the order they appear:
