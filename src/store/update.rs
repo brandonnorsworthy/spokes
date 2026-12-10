@@ -159,11 +159,12 @@ pub fn update(conn: &mut Connection, args: UpdateArgs) -> ToolResult {
         }
     }
 
-    let old_aliases: Option<String> = tx
+    // The stored refinement, which a closed node keeps but does not show.
+    let (old_aliases, old_refinement): (Option<String>, Option<String>) = tx
         .query_row(
-            "SELECT aliases FROM nodes WHERE id = ?1",
+            "SELECT aliases, refinement FROM nodes WHERE id = ?1",
             params![id.0],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .map_err(db_err)?;
     let old_notes_len = tx
@@ -294,11 +295,12 @@ pub fn update(conn: &mut Connection, args: UpdateArgs) -> ToolResult {
     touch(&tx, id, &now).map_err(db_err)?;
     renew_leases(&tx, id, agent.as_deref(), &now).map_err(db_err)?;
     let after = require(&tx, id)?;
-    let new_aliases: Option<String> = tx
+    // The stored refinement, which a closed node keeps but does not show.
+    let (new_aliases, new_refinement): (Option<String>, Option<String>) = tx
         .query_row(
-            "SELECT aliases FROM nodes WHERE id = ?1",
+            "SELECT aliases, refinement FROM nodes WHERE id = ?1",
             params![id.0],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .map_err(db_err)?;
     let diff = Diff {
@@ -307,6 +309,7 @@ pub fn update(conn: &mut Connection, args: UpdateArgs) -> ToolResult {
         args: &args,
         inherited: inherited_priority(&tx, id)?,
         aliases: (old_aliases, new_aliases),
+        refinement: (old_refinement, new_refinement),
         notes: (old_notes_len, new_notes_len, append_len),
         source_len,
     };
@@ -365,6 +368,7 @@ struct Diff<'a> {
     args: &'a UpdateArgs,
     inherited: Option<Node>,
     aliases: (Option<String>, Option<String>),
+    refinement: (Option<String>, Option<String>),
     /// Old length, new length when replaced or cleared, and the length appended.
     notes: (i64, Option<usize>, Option<usize>),
     source_len: Option<usize>,
@@ -446,8 +450,11 @@ impl Diff<'_> {
             field("type", name(old.work_type), name(new.work_type));
         }
         if args.refinement.is_some() {
-            let name = |r: Option<Refinement>| none(r.map(|r| r.as_str().to_string()));
-            field("refinement", name(old.refinement), name(new.refinement));
+            field(
+                "refinement",
+                none(self.refinement.0.clone()),
+                none(self.refinement.1.clone()),
+            );
         }
         if args.tracked.is_some() {
             field(
@@ -688,6 +695,19 @@ mod tests {
             (r.0.as_str(), r.2, r.3.as_deref()),
             ("Multi", Some(1), Some("2026-11-20"))
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn refinement_on_a_closed_node_echoes_the_stored_value() {
+        let (mut conn, dir) = temp_db("up-closed-ref");
+        add(&mut conn, args(None, "Task", Kind::Task)).unwrap(); // 2
+        conn.execute("UPDATE nodes SET status = 'done' WHERE id = 2", [])
+            .unwrap();
+        let out = up(&mut conn, json!({"id": 2, "refinement": "idea"})).unwrap();
+        assert_eq!(out, "Updated SPOKE-2 Task: refinement none -> idea");
+        let out = up(&mut conn, json!({"id": 2, "refinement": "idea"})).unwrap();
+        assert_eq!(out, "Updated SPOKE-2 Task: refinement idea (unchanged)");
         let _ = std::fs::remove_dir_all(dir);
     }
 
