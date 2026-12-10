@@ -215,7 +215,7 @@ async fn walking_skeleton_over_http() {
     // No work listed, so no claim footer.
     assert_eq!(
         mcp.ok("next", json!({})).await,
-        "Nothing actionable under SPOKE-1 To do. Add a task with add."
+        "Nothing unfinished under SPOKE-1 To do. Add a task with add."
     );
 
     // A task shows up in the queue and leaves it when done; bare numeric ids work.

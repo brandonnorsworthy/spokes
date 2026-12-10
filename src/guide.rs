@@ -63,7 +63,8 @@ HOW AN AGENT WORKS A TASK
   under an existing node (a plan for a task that exists), pass parent and children with no title.
 
 FINDING LEFTOVER WORK
-  next is a queue: it hides what sits under a held or waiting parent. search lists all of it. Leave
+  next is a queue: it hides what sits under a held or waiting parent. search lists all of it. When next lists
+  nothing it says what hides work (\"Hiding work: 2 claimed by others (search state: claimed)\"). Leave
   query out and pass state: stalled (a claim ran out), claimed (a live claim), in_progress (both),
   waiting (on the user), open (nobody holds it), children_done (nothing open beneath, a subtask
   done, the task itself unfinished) or under_closed (unfinished under a done or dropped task, which
