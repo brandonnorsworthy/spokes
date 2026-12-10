@@ -87,6 +87,9 @@ pub struct GetArgs {
     pub history: Option<bool>,
     /// Show every ancestor in the path (default: the last 3, each with its id, as search shows them).
     pub full_paths: Option<bool>,
+    /// Skip this many outline lines, for the next page of a long outline (default 0); the "+N more" footer says which offset comes next. Notes and history print on the first page only.
+    #[schemars(with = "Option<u32>")]
+    pub offset: Option<NumArg>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

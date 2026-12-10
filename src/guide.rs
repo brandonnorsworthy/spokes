@@ -92,6 +92,7 @@ SEARCHING
   partial match had. \"+N more ... Pass offset: 10\" gives the next page. Paths (in search
   and get) show the last 3 ancestors with ids (\"… / Spokes (SPOKE-5) / agent-feedback (SPOKE-182)\");
   Ancestor titles over 40 chars are cut with \"…\" (ids stay whole). full_paths: true shows all, uncut.
+  get: a long outline ends \"+N more not shown. Pass offset: 60\"; get with that offset is the next page.
 
 READING A LINE
   +notes has a body (get notes: true). +source has the user's original words. (2/5) means two of five

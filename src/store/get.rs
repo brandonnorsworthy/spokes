@@ -14,6 +14,8 @@ use crate::tools::args::GetArgs;
 const MAX_DEPTH: i64 = 10;
 /// Cap on outline lines so a huge subtree stays cheap to read.
 const MAX_LINES: usize = 60;
+/// Furthest outline line a page may start at.
+const MAX_OFFSET: i64 = 100_000;
 /// Events shown by `history: true`, newest first.
 const HISTORY_LINES: i64 = 10;
 
@@ -26,6 +28,16 @@ pub fn get(conn: &Connection, args: GetArgs, tz: Tz) -> ToolResult {
     let depth = match &args.depth {
         Some(d) => d.parse("depth")?.clamp(1, MAX_DEPTH),
         None => 1,
+    };
+    let offset = match &args.offset {
+        Some(o) => {
+            let o = o.parse("offset")?;
+            if !(0..=MAX_OFFSET).contains(&o) {
+                return Err(format!("offset must be 0 to {MAX_OFFSET}."));
+            }
+            o as usize
+        }
+        None => 0,
     };
     let node = require(conn, id)?;
 
@@ -62,16 +74,18 @@ pub fn get(conn: &Connection, args: GetArgs, tz: Tz) -> ToolResult {
         capped: 0,
         dropped: 0,
         today,
+        skip: offset,
     };
     outline.walk(&tree, &node, 1, above_due);
-    if outline.lines.is_empty() && outline.capped == 0 && outline.dropped == 0 {
+    if offset == 0 && outline.lines.is_empty() && outline.capped == 0 && outline.dropped == 0 {
         out.push("  (no children)".to_string());
     }
+    let next_offset = offset + outline.lines.len();
     out.append(&mut outline.lines);
     if outline.capped > 0 {
         out.push(format!(
-            "(+{} more not shown. Use get on a child, or a smaller depth.)",
-            outline.capped
+            "(+{} more not shown. Pass offset: {} for the next page, or get a child.)",
+            outline.capped, next_offset
         ));
     }
     if deeper > 0 {
@@ -83,7 +97,7 @@ pub fn get(conn: &Connection, args: GetArgs, tz: Tz) -> ToolResult {
         out.push(format!("({} dropped not shown)", outline.dropped));
     }
 
-    if args.notes.unwrap_or(false) {
+    if offset == 0 && args.notes.unwrap_or(false) {
         let source: Option<String> = conn
             .query_row(
                 "SELECT source FROM nodes WHERE id = ?1",
@@ -111,7 +125,7 @@ pub fn get(conn: &Connection, args: GetArgs, tz: Tz) -> ToolResult {
             None => out.push("(no notes)".to_string()),
         }
     }
-    if args.history.unwrap_or(false) {
+    if offset == 0 && args.history.unwrap_or(false) {
         out.push("HISTORY (newest first)".to_string());
         out.extend(history(conn, id, tz)?);
     }
@@ -275,6 +289,8 @@ struct Outline {
     capped: usize,
     dropped: usize,
     today: NaiveDate,
+    /// Outline lines still to skip before printing starts (the page offset).
+    skip: usize,
 }
 
 impl Outline {
@@ -304,7 +320,9 @@ impl Outline {
                 continue;
             }
             number += 1;
-            if self.lines.len() >= MAX_LINES {
+            if self.skip > 0 {
+                self.skip -= 1;
+            } else if self.lines.len() >= MAX_LINES {
                 self.capped += 1;
             } else {
                 let bullet = if parent.ordered {
@@ -338,6 +356,7 @@ mod tests {
             notes: None,
             history: None,
             full_paths: None,
+            offset: None,
         }
     }
 
@@ -437,6 +456,7 @@ mod tests {
                 notes: Some(true),
                 history: None,
                 full_paths: None,
+                offset: None,
             },
             chrono_tz::UTC,
         )
@@ -453,6 +473,39 @@ mod tests {
         let (conn, dir) = temp_db("get-missing");
         let err = get(&conn, get_args(Some(42), None), chrono_tz::UTC).unwrap_err();
         assert!(err.starts_with("SPOKE-42 does not exist"), "{err}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn offset_pages_the_outline_without_gaps_and_keeps_step_numbers() {
+        let (mut conn, dir) = temp_db("get-page");
+        let mut p = args(None, "Big", Kind::Task);
+        p.node.ordered = Some(true);
+        add(&mut conn, p).unwrap(); // 2
+        for i in 1..=70 {
+            add(&mut conn, args(Some(2), &format!("Step {i}"), Kind::Task)).unwrap();
+        }
+        let page = |offset: Option<i64>| {
+            let mut a = get_args(Some(2), None);
+            a.notes = Some(true);
+            a.offset = offset.map(NumArg::Number);
+            get(&conn, a, chrono_tz::UTC).unwrap()
+        };
+        let one = page(None);
+        assert!(
+            one.contains(
+                "(+10 more not shown. Pass offset: 60 for the next page, or get a child.)"
+            ),
+            "{one}"
+        );
+        assert!(one.contains("NOTES") || one.contains("(no notes)"));
+        let two = page(Some(60));
+        assert!(!two.contains("more not shown"), "{two}");
+        assert!(two.contains("  61. SPOKE-63 open  Step 61"), "{two}");
+        assert!(two.contains("  70. SPOKE-72 open  Step 70"), "{two}");
+        assert!(!two.contains("open  Step 60"), "{two}");
+        assert!(!two.contains("(no notes)"), "{two}");
+        assert!(two.starts_with(one.lines().next().unwrap()));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -478,7 +531,7 @@ mod tests {
         assert_eq!(
             &lines[62..],
             [
-                "(+9 more not shown. Use get on a child, or a smaller depth.)",
+                "(+9 more not shown. Pass offset: 60 for the next page, or get a child.)",
                 "(+1 more below depth 1. Pass a larger depth, or get a child.)",
                 "(1 dropped not shown)"
             ]
