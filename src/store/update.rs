@@ -1,5 +1,6 @@
 //! `update`: change a node's fields, replace its notes or append to them.
 
+use chrono_tz::Tz;
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
@@ -8,15 +9,92 @@ use super::add::{
     clean_recur_change, clean_source, clean_title, clean_updated, recur_step_error,
 };
 use super::{
-    ToolResult, ancestors, children, clean_agent, db_err, log_event, refuse_stage, renew_leases,
-    require, touch,
+    ToolResult, ancestors, children, clean_agent, db_err, log_event_before, refuse_stage,
+    renew_leases, require, touch,
 };
 use crate::db::now;
 use crate::model::{Kind, Node, Refinement, Status, WorkType, priority_label};
 use crate::recur::Rule;
 use crate::tools::args::UpdateArgs;
 
-pub fn update(conn: &mut Connection, args: UpdateArgs) -> ToolResult {
+/// The notes body, `None` when there is none or it was cleared (an empty body is no notes).
+fn notes_body(conn: &Connection, id: crate::model::NodeId) -> Result<Option<String>, String> {
+    Ok(conn
+        .query_row(
+            "SELECT body FROM notes WHERE node_id = ?1",
+            params![id.0],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(db_err)?
+        .filter(|b| !b.is_empty()))
+}
+
+/// The previous value of every field this update replaced or cleared, keyed by field name
+/// (`None` when nothing was overwritten). Kept in `events.before`, so nothing is lost.
+fn before_values(
+    old: &Node,
+    new: &Node,
+    aliases: (&Option<String>, &Option<String>),
+    notes: (&Option<String>, &Option<String>, bool),
+) -> Option<serde_json::Value> {
+    use serde_json::{Value, json};
+    let mut m = serde_json::Map::new();
+    let mut put = |key: &str, changed: bool, old: Value| {
+        if changed {
+            m.insert(key.to_string(), old);
+        }
+    };
+    put("title", old.title != new.title, json!(old.title));
+    put("kind", old.kind != new.kind, json!(old.kind.as_str()));
+    put("ordered", old.ordered != new.ordered, json!(old.ordered));
+    put(
+        "priority",
+        old.priority != new.priority,
+        json!(old.priority),
+    );
+    put("due", old.due_at != new.due_at, json!(old.due_at));
+    put(
+        "defer_until",
+        old.defer_until != new.defer_until,
+        json!(old.defer_until),
+    );
+    put("aliases", aliases.0 != aliases.1, json!(aliases.0));
+    put("recur", old.recur != new.recur, json!(old.recur));
+    put(
+        "type",
+        old.work_type != new.work_type,
+        json!(old.work_type.map(|t| t.as_str())),
+    );
+    put(
+        "refinement",
+        old.refinement != new.refinement,
+        json!(old.refinement.map(|r| r.as_str())),
+    );
+    put(
+        "tracked",
+        old.tracked_at != new.tracked_at,
+        json!(old.tracked_at),
+    );
+    put("notes", notes.2 && notes.0 != notes.1, json!(notes.0));
+    (!m.is_empty()).then_some(Value::Object(m))
+}
+
+/// The header `notes_append` puts above each paragraph: `-- 2026-12-09 14:05 opus-red --`
+/// (the server's time zone; no agent label, no label).
+pub(crate) fn stamp_header(
+    at: chrono::DateTime<chrono::Utc>,
+    tz: Tz,
+    agent: Option<&str>,
+) -> String {
+    let when = at.with_timezone(&tz).format("%Y-%m-%d %H:%M");
+    match agent {
+        Some(a) => format!("-- {when} {a} --"),
+        None => format!("-- {when} --"),
+    }
+}
+
+pub fn update(conn: &mut Connection, args: UpdateArgs, tz: Tz) -> ToolResult {
     let id = args.id.parse()?;
     let agent = clean_agent(args.agent.as_deref())?;
     if args.notes.is_some() && args.notes_append.is_some() {
@@ -176,6 +254,7 @@ pub fn update(conn: &mut Connection, args: UpdateArgs) -> ToolResult {
         .optional()
         .map_err(db_err)?
         .unwrap_or(0);
+    let old_body = notes_body(&tx, id)?;
     let append_len = append.as_ref().map(|t| t.chars().count());
     let source_len = source_append.as_ref().map(|t| t.chars().count());
     let new_notes_len = replace_notes
@@ -219,8 +298,12 @@ pub fn update(conn: &mut Connection, args: UpdateArgs) -> ToolResult {
 
     match (replace_notes, append) {
         (Some(None), _) => {
-            tx.execute("DELETE FROM notes WHERE node_id = ?1", params![id.0])
-                .map_err(db_err)?;
+            // Clearing keeps the row with an empty body (invariants.md rule 1: nothing is deleted).
+            tx.execute(
+                "UPDATE notes SET body = '' WHERE node_id = ?1",
+                params![id.0],
+            )
+            .map_err(db_err)?;
             changed.push("notes cleared");
         }
         (Some(Some(body)), _) => {
@@ -233,15 +316,11 @@ pub fn update(conn: &mut Connection, args: UpdateArgs) -> ToolResult {
             changed.push("notes replaced");
         }
         (None, Some(text)) => {
-            let old: Option<String> = tx
-                .query_row(
-                    "SELECT body FROM notes WHERE node_id = ?1",
-                    params![id.0],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(db_err)?;
-            let body = match old {
+            let text = format!(
+                "{}\n{text}",
+                stamp_header(chrono::Utc::now(), tz, agent.as_deref())
+            );
+            let body = match &old_body {
                 Some(old) => format!("{old}\n\n{text}"),
                 None => text,
             };
@@ -290,10 +369,6 @@ pub fn update(conn: &mut Connection, args: UpdateArgs) -> ToolResult {
     )
     .map_err(db_err)?;
     super::fts::reindex(&tx, id).map_err(db_err)?;
-    let detail = changed.join(", ");
-    log_event(&tx, id, &now, agent.as_deref(), "updated", &detail).map_err(db_err)?;
-    touch(&tx, id, &now).map_err(db_err)?;
-    renew_leases(&tx, id, agent.as_deref(), &now).map_err(db_err)?;
     let after = require(&tx, id)?;
     // The stored refinement, which a closed node keeps but does not show.
     let (new_aliases, new_refinement): (Option<String>, Option<String>) = tx
@@ -303,6 +378,25 @@ pub fn update(conn: &mut Connection, args: UpdateArgs) -> ToolResult {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .map_err(db_err)?;
+    let before = before_values(
+        &node,
+        &after,
+        (&old_aliases, &new_aliases),
+        (&old_body, &notes_body(&tx, id)?, args.notes.is_some()),
+    );
+    let detail = changed.join(", ");
+    log_event_before(
+        &tx,
+        id,
+        &now,
+        agent.as_deref(),
+        "updated",
+        &detail,
+        before.as_ref(),
+    )
+    .map_err(db_err)?;
+    touch(&tx, id, &now).map_err(db_err)?;
+    renew_leases(&tx, id, agent.as_deref(), &now).map_err(db_err)?;
     let diff = Diff {
         old: &node,
         new: &after,
@@ -567,7 +661,7 @@ mod tests {
     use serde_json::json;
 
     fn up(conn: &mut Connection, v: serde_json::Value) -> ToolResult {
-        update(conn, serde_json::from_value(v).unwrap())
+        update(conn, serde_json::from_value(v).unwrap(), chrono_tz::UTC)
     }
 
     fn get_text(conn: &Connection, id: i64, notes: bool) -> String {
@@ -831,22 +925,38 @@ mod tests {
             out,
             "Updated SPOKE-2 Task: notes +5 chars\nNext: Recording progress? Claim it so other agents skip it."
         );
-        assert_eq!(notes_row(&conn, 2).as_deref(), Some("first"));
+        // Each paragraph carries a stamp line (no agent label here).
+        let unstamped = |conn: &Connection| -> String {
+            let body = notes_row(conn, 2).unwrap();
+            body.lines()
+                .filter(|l| !(l.starts_with("-- 20") && l.ends_with(" --")))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        assert!(notes_row(&conn, 2).unwrap().starts_with("-- 20"));
+        assert_eq!(unstamped(&conn), "first");
 
         // Append onto existing notes.
         up(&mut conn, json!({"id": 2, "notes_append": "second"})).unwrap();
-        assert_eq!(notes_row(&conn, 2).as_deref(), Some("first\n\nsecond"));
+        assert_eq!(unstamped(&conn), "first\n\nsecond");
 
         // Plain get only flags notes; notes:true shows the body.
         let plain = get_text(&conn, 2, false);
         assert!(plain.contains("+notes"), "{plain}");
         assert!(!plain.contains("second"), "{plain}");
         let full = get_text(&conn, 2, true);
-        assert!(full.contains("NOTES\nfirst\n\nsecond"), "{full}");
+        assert!(
+            full.contains("NOTES\n-- 20") && full.contains("\nfirst\n\n-- 20"),
+            "{full}"
+        );
 
         // Replace.
         let out = up(&mut conn, json!({"id": 2, "notes": "replaced"})).unwrap();
-        assert_eq!(out, "Updated SPOKE-2 Task: notes replaced (13 -> 8 chars)");
+        let old_len = "-- 2026-12-09 14:05 --\nfirst\n\n-- 2026-12-09 14:05 --\nsecond".len();
+        assert_eq!(
+            out,
+            format!("Updated SPOKE-2 Task: notes replaced ({old_len} -> 8 chars)")
+        );
         assert_eq!(notes_row(&conn, 2).as_deref(), Some("replaced"));
 
         // Replace when there were no notes at all.
@@ -854,10 +964,10 @@ mod tests {
         up(&mut conn, json!({"id": 3, "notes": "fresh"})).unwrap();
         assert_eq!(notes_row(&conn, 3).as_deref(), Some("fresh"));
 
-        // Empty string clears: the row is deleted.
+        // Empty string clears: the row stays, with an empty body (nothing is deleted).
         let out = up(&mut conn, json!({"id": 2, "notes": ""})).unwrap();
         assert_eq!(out, "Updated SPOKE-2 Task: notes cleared (8 chars)");
-        assert_eq!(notes_row(&conn, 2), None);
+        assert_eq!(notes_row(&conn, 2).as_deref(), Some(""));
         assert!(!get_text(&conn, 2, false).contains("+notes"));
         assert!(get_text(&conn, 2, true).contains("(no notes)"));
         // Other node's notes untouched.
@@ -978,5 +1088,24 @@ mod tests {
             (1, "tester", "title, priority, due, aliases, notes appended")
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stamp_header_uses_the_time_zone_and_the_agent() {
+        let at = chrono::DateTime::parse_from_rfc3339("2026-12-09T14:05:30Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        assert_eq!(
+            stamp_header(at, chrono_tz::UTC, Some("opus-red")),
+            "-- 2026-12-09 14:05 opus-red --"
+        );
+        assert_eq!(
+            stamp_header(at, chrono_tz::America::New_York, None),
+            "-- 2026-12-09 09:05 --"
+        );
+        assert_eq!(
+            stamp_header(at, chrono_tz::Asia::Tokyo, None),
+            "-- 2026-12-09 23:05 --"
+        );
     }
 }

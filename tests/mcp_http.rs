@@ -522,7 +522,7 @@ async fn tree_over_http() {
     );
     assert!(!listing.contains("Used deploy.yml"), "{listing}");
     assert!(!listing.contains("Target: the VPS"), "{listing}");
-    let body = mcp.ok("get", json!({"id": "SPOKE-7", "notes": true})).await;
+    let body = unstamp(&mcp.ok("get", json!({"id": "SPOKE-7", "notes": true})).await);
     assert!(
         body.ends_with("NOTES\nUsed deploy.yml.\n\nAdded a cache step.\nNext: Working on this? Claim it first (that marks it in_progress). Finish with set_status done, or release it."),
         "{body}"
@@ -4313,7 +4313,7 @@ async fn priority_words_and_old_to_new_replies_over_http() {
     let out = mcp
         .ok("update", json!({"id": "SPOKE-3", "notes": ""}))
         .await;
-    assert!(out.contains("notes cleared (18 chars)"), "{out}");
+    assert!(out.contains("notes cleared ("), "{out}");
     let out = mcp
         .ok("update", json!({"id": "SPOKE-3", "aliases": ["a", "b"]}))
         .await;
@@ -4467,6 +4467,212 @@ async fn refinement_hint_after_update_over_http() {
 fn no_created(out: &str) -> String {
     out.lines()
         .filter(|l| !l.starts_with("Created "))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Every `before` object recorded for a node's `updated` events, oldest first.
+fn befores(conn: &rusqlite::Connection, id: &str) -> Vec<Option<Value>> {
+    let n: i64 = id.trim_start_matches("SPOKE-").parse().unwrap();
+    let mut stmt = conn
+        .prepare("SELECT before FROM events WHERE node_id = ?1 AND type = 'updated' ORDER BY id")
+        .unwrap();
+    stmt.query_map([n], |r| r.get::<_, Option<String>>(0))
+        .unwrap()
+        .map(|b| b.unwrap().map(|t| serde_json::from_str(&t).unwrap()))
+        .collect()
+}
+
+/// Invariant 1 (docs/invariants.md): replacing or clearing notes, title and due keeps the old
+/// value in the event log, so A and B can be rebuilt from `events.before` alone.
+#[tokio::test]
+async fn overwritten_values_are_recoverable_from_events_over_http() {
+    let dir = temp_dir("before");
+    let path = dir.join("spokes.db");
+    let server = start(&path).await;
+    let m = Mcp::new(server.addr);
+    let id = add_node(&m, json!({"title": "First title", "due": "2030-01-05"})).await;
+
+    m.ok("update", json!({"id": id, "notes": "A"})).await;
+    m.ok(
+        "update",
+        json!({"id": id, "notes": "B", "title": "Second title", "due": "2030-02-06"}),
+    )
+    .await;
+    let cleared = m
+        .ok(
+            "update",
+            json!({"id": id, "notes": "", "title": "Third title", "due": ""}),
+        )
+        .await;
+    assert!(cleared.contains("notes cleared"), "{cleared}");
+    // No change in a field: no `before` for it. Append overwrites nothing.
+    m.ok(
+        "update",
+        json!({"id": id, "notes_append": "C", "title": "Third title"}),
+    )
+    .await;
+
+    let conn = db(&path);
+    let b = befores(&conn, &id);
+    assert_eq!(b.len(), 4);
+    assert_eq!(b[0], Some(json!({"notes": null})));
+    assert_eq!(
+        b[1],
+        Some(json!({"notes": "A", "title": "First title", "due": "2030-01-05"}))
+    );
+    assert_eq!(
+        b[2],
+        Some(json!({"notes": "B", "title": "Second title", "due": "2030-02-06"}))
+    );
+    assert_eq!(b[3], None);
+
+    // The cleared row stays, empty, and counts as no notes everywhere.
+    let n: i64 = id.trim_start_matches("SPOKE-").parse().unwrap();
+    let (rows, body): (i64, String) = conn
+        .query_row(
+            "SELECT COUNT(*), COALESCE(MAX(body), 'x') FROM notes WHERE node_id = ?1",
+            [n],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(rows, 1);
+    // After the append the body is just C: no blank lines before it.
+    assert_eq!(unstamp(&body), "C");
+
+    // Clear again, then check get and search treat it as no notes.
+    m.ok("update", json!({"id": id, "notes": ""})).await;
+    let got = m.ok("get", json!({"id": id, "notes": true})).await;
+    assert!(
+        got.contains("(no notes)") && !got.contains("+notes"),
+        "{got}"
+    );
+    let (_, api) = m.get_path(&format!("/api/nodes/{n}")).await;
+    let v: Value = serde_json::from_str(&api).unwrap();
+    assert!(v["notes"].is_null(), "{api}");
+    assert!(!v["has_notes"].as_bool().unwrap_or(false), "{api}");
+
+    // Read API: history events carry `before` when present, and only then.
+    let (_, h) = m.get_path(&format!("/api/history?root={n}")).await;
+    let h: Value = serde_json::from_str(&h).unwrap();
+    let evs = h["events"].as_array().unwrap();
+    let updated: Vec<&Value> = evs.iter().filter(|e| e["type"] == "updated").collect();
+    assert_eq!(updated[1]["before"]["notes"], "A");
+    assert!(updated[3].get("before").is_none());
+    assert!(evs[0].get("before").is_none(), "created has no before");
+    let (_, d) = m.get_path(&format!("/api/nodes/{n}")).await;
+    let d: Value = serde_json::from_str(&d).unwrap();
+    assert!(
+        d["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["before"]["notes"] == "B")
+    );
+
+    // Recovery from the events table alone.
+    let a_then_b: Vec<String> = b
+        .iter()
+        .flatten()
+        .filter_map(|o| o["notes"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(a_then_b, ["A", "B"]);
+    server.shutdown().await;
+}
+
+/// A cleared note can be written again and a repeat that reschedules keeps the old dates.
+#[tokio::test]
+async fn recurring_done_keeps_the_old_schedule_over_http() {
+    let dir = temp_dir("before-recur");
+    let path = dir.join("spokes.db");
+    let server = start(&path).await;
+    let m = Mcp::new(server.addr);
+    let id = add_node(
+        &m,
+        json!({"title": "Water plants", "recur": "every 2 weeks", "due": "2030-03-01"}),
+    )
+    .await;
+    m.ok("set_status", json!({"id": id, "status": "done"}))
+        .await;
+    let n: i64 = id.trim_start_matches("SPOKE-").parse().unwrap();
+    let before: String = db(&path)
+        .query_row(
+            "SELECT before FROM events WHERE node_id = ?1 AND type = 'recurred'",
+            [n],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let v: Value = serde_json::from_str(&before).unwrap();
+    assert_eq!(v["due"], "2030-03-01");
+    assert!(v["recur"].is_string());
+    server.shutdown().await;
+}
+
+/// `notes_append` puts a `-- date time agent --` header above each paragraph; replacing
+/// and `add` with notes do not.
+#[tokio::test]
+async fn notes_append_stamps_each_paragraph_over_http() {
+    let dir = temp_dir("stamp");
+    let path = dir.join("spokes.db");
+    let server = start_tz(&path, chrono_tz::Asia::Tokyo).await;
+    let m = Mcp::new(server.addr);
+    let id = add_node(&m, json!({"title": "Stamped", "notes": "own body"})).await;
+    let n: i64 = id.trim_start_matches("SPOKE-").parse().unwrap();
+    let body = |p: &Path| -> String {
+        db(p)
+            .query_row("SELECT body FROM notes WHERE node_id = ?1", [n], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(body(&path), "own body", "add with notes is not stamped");
+
+    m.ok(
+        "update",
+        json!({"id": id, "notes_append": "first", "agent": "opus-red"}),
+    )
+    .await;
+    m.ok("update", json!({"id": id, "notes_append": "second"}))
+        .await;
+    let text = body(&path);
+    let lines: Vec<&str> = text.lines().collect();
+    // own body, blank, header, text, blank, header, text
+    assert_eq!(lines.len(), 7, "{text}");
+    assert_eq!(lines[0], "own body");
+    assert_eq!(lines[1], "");
+    assert!(
+        lines[2].starts_with("-- 20") && lines[2].ends_with(" opus-red --"),
+        "{text}"
+    );
+    assert_eq!(lines[3], "first");
+    assert_eq!(lines[4], "");
+    assert!(
+        lines[5].starts_with("-- 20") && lines[5].ends_with(" --"),
+        "{text}"
+    );
+    assert!(!lines[5].contains("opus"), "{text}");
+    assert_eq!(lines[6], "second");
+    // `-- YYYY-MM-DD HH:MM label --`, in the server's zone (Tokyo, not UTC).
+    let stamp = &lines[2][3..19];
+    let tokyo = chrono::Utc::now().with_timezone(&chrono_tz::Asia::Tokyo);
+    let parsed = chrono::NaiveDateTime::parse_from_str(stamp, "%Y-%m-%d %H:%M").unwrap();
+    assert!(
+        (tokyo.naive_local() - parsed).num_minutes().abs() <= 2,
+        "{stamp} vs {tokyo}"
+    );
+
+    // Replacing the body is the agent's own text: no stamp.
+    m.ok("update", json!({"id": id, "notes": "whole new body"}))
+        .await;
+    assert_eq!(body(&path), "whole new body");
+    server.shutdown().await;
+}
+
+/// Drops the `-- date time agent --` header lines `notes_append` adds, so a test can
+/// compare the text the agent wrote.
+fn unstamp(text: &str) -> String {
+    text.lines()
+        .filter(|l| !(l.starts_with("-- 20") && l.ends_with(" --")))
         .collect::<Vec<_>>()
         .join("\n")
 }

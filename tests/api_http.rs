@@ -931,10 +931,14 @@ async fn node_detail_has_notes_path_and_recent_events() {
         assert!(e["type"].is_string());
         assert_eq!(e["agent"], "ag1");
     }
+    // Each appended paragraph carries a `-- date time agent --` header line.
     assert_eq!(
         v["node"]["notes"],
         (0..12)
-            .map(|i| format!("n{i}"))
+            .map(|i| format!(
+                "-- {} ag1 --\nn{i}",
+                &v["node"]["notes"].as_str().unwrap()[3..19]
+            ))
             .collect::<Vec<_>>()
             .join("\n\n")
     );

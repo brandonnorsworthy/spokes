@@ -135,6 +135,11 @@ pub struct Slice {
     pub nodes: Vec<ViewNode>,
 }
 
+/// The stored `events.before` text as JSON (`None` when absent or not parseable).
+fn parse_before(raw: Option<String>) -> Option<serde_json::Value> {
+    raw.and_then(|t| serde_json::from_str(&t).ok())
+}
+
 /// One history entry, raw (`at` is RFC 3339 UTC; `detail` is not shortened).
 #[derive(Debug, Serialize)]
 pub struct Event {
@@ -144,6 +149,9 @@ pub struct Event {
     #[serde(rename = "type")]
     pub kind: String,
     pub detail: Option<String>,
+    /// What the change overwrote, as the stored JSON object (absent when nothing was).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before: Option<serde_json::Value>,
 }
 
 /// A node with its notes body.
@@ -495,14 +503,15 @@ pub fn detail(
             params![id.0],
             |r| r.get(0),
         )
-        .optional()?;
+        .optional()?
+        .filter(|b: &String| !b.is_empty());
     let source: Option<String> = conn.query_row(
         "SELECT source FROM nodes WHERE id = ?1",
         params![id.0],
         |r| r.get(0),
     )?;
     let mut stmt = conn.prepare_cached(
-        "SELECT id, at, agent, type, detail FROM events WHERE node_id = ?1
+        "SELECT id, at, agent, type, detail, before FROM events WHERE node_id = ?1
          ORDER BY id DESC LIMIT ?2",
     )?;
     let events = stmt
@@ -513,6 +522,7 @@ pub fn detail(
                 agent: r.get(2)?,
                 kind: r.get(3)?,
                 detail: r.get(4)?,
+                before: parse_before(r.get(5)?),
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -538,6 +548,9 @@ pub struct HistoryEvent {
     #[serde(rename = "type")]
     pub kind: String,
     pub detail: Option<String>,
+    /// What the change overwrote, as the stored JSON object (absent when nothing was).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before: Option<serde_json::Value>,
     pub from_parent: Option<i64>,
     pub to_parent: Option<i64>,
     pub from_status: Option<&'static str>,
@@ -741,7 +754,7 @@ pub fn history(
     // Events of those nodes, oldest first; one more than the cap tells whether it cut.
     let mut events: Vec<HistoryEvent> = {
         let mut stmt = conn.prepare_cached(
-            "SELECT id, node_id, at, agent, type, detail FROM events
+            "SELECT id, node_id, at, agent, type, detail, before FROM events
              WHERE node_id IN (SELECT value FROM json_each(?1))
              ORDER BY id LIMIT ?2",
         )?;
@@ -759,6 +772,7 @@ pub fn history(
                 agent: r.get(3)?,
                 kind,
                 detail,
+                before: parse_before(r.get(6)?),
                 from_parent: p.from_parent,
                 to_parent: p.to_parent,
                 from_status: p.from_status,

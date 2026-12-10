@@ -50,7 +50,7 @@ pub(crate) fn refuse_stage(stage: Option<&serde_json::Value>) -> Result<(), Stri
 pub(crate) const NODE_COLS: &str = "n.id, n.parent_id, n.position, n.kind, n.ordered, n.title, n.status,
     n.priority, n.due_at, n.defer_until, n.waiting_on, n.claimed_by, n.claim_expires,
     n.created_at, n.updated_at, n.focus_rank, n.touched_at,
-    EXISTS(SELECT 1 FROM notes t WHERE t.node_id = n.id) AS has_notes,
+    EXISTS(SELECT 1 FROM notes t WHERE t.node_id = n.id AND t.body <> '') AS has_notes,
     (SELECT COUNT(*) FROM nodes c WHERE c.parent_id = n.id AND c.status != 'dropped') AS child_total,
     (SELECT COUNT(*) FROM nodes c WHERE c.parent_id = n.id AND c.status = 'done') AS child_done,
     COALESCE((SELECT p.ordered AND p.kind = 'task' FROM nodes p WHERE p.id = n.parent_id), 0) AS is_step,
@@ -244,9 +244,23 @@ pub(crate) fn log_event(
     kind: &str,
     detail: &str,
 ) -> rusqlite::Result<()> {
+    log_event_before(conn, id, now, agent, kind, detail, None)
+}
+
+/// Like [`log_event`], keeping the values the change overwrote as a JSON object in
+/// `events.before` (docs/invariants.md rule 1: an overwrite is recoverable from the log).
+pub(crate) fn log_event_before(
+    conn: &Connection,
+    id: NodeId,
+    now: &str,
+    agent: Option<&str>,
+    kind: &str,
+    detail: &str,
+    before: Option<&serde_json::Value>,
+) -> rusqlite::Result<()> {
     conn.execute(
-        "INSERT INTO events (node_id, at, agent, type, detail) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![id.0, now, agent, kind, detail],
+        "INSERT INTO events (node_id, at, agent, type, detail, before) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![id.0, now, agent, kind, detail, before.map(|b| b.to_string())],
     )?;
     Ok(())
 }
@@ -311,5 +325,72 @@ pub(crate) mod test_support {
         let _ = std::fs::remove_dir_all(&dir);
         let conn = crate::db::open(&dir.join("t.db")).expect("open temp db");
         (conn, dir)
+    }
+}
+
+#[cfg(test)]
+mod invariants {
+    use std::path::Path;
+
+    /// docs/invariants.md rule 3.4: no `DELETE` or `DROP` anywhere in the source or SQL,
+    /// except the derived search index. A new entry here needs Brandon's approval (rule 2).
+    const ALLOWED: &[(&str, &str)] = &[("src/store/fts.rs", "DELETE FROM node_fts")];
+
+    fn files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                files(&p, out);
+            } else if matches!(p.extension().and_then(|e| e.to_str()), Some("rs" | "sql")) {
+                out.push(p);
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_deletes_or_drops_outside_the_search_index() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut all = Vec::new();
+        files(&root.join("src"), &mut all);
+        let mut bad = Vec::new();
+        for p in all {
+            let rel = p.strip_prefix(root).unwrap().to_string_lossy().to_string();
+            let text = std::fs::read_to_string(&p).unwrap();
+            // This file spells the keywords out in its own allow-list and message.
+            if rel == "src/store/mod.rs" {
+                continue;
+            }
+            // Statement text, whitespace-normalized so a multi-line SQL string still matches.
+            // Prose that merely says "delete" or "drop" (tool descriptions) does not.
+            let flat = text
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_uppercase();
+            for stmt in [
+                "DELETE FROM",
+                "DROP TABLE",
+                "DROP INDEX",
+                "DROP VIEW",
+                "DROP TRIGGER",
+                "DROP COLUMN",
+            ] {
+                let allowed = ALLOWED
+                    .iter()
+                    .filter(|(f, _)| *f == rel)
+                    .map(|(_, s)| flat.matches(&s.to_uppercase()).count())
+                    .sum::<usize>();
+                let found = flat.matches(stmt).count();
+                let allowed = if stmt == "DELETE FROM" { allowed } else { 0 };
+                if found > allowed {
+                    bad.push(format!("{rel}: {stmt} x{found} (allowed {allowed})"));
+                }
+            }
+        }
+        assert!(
+            bad.is_empty(),
+            "DELETE/DROP breaks docs/invariants.md rule 3.4:\n{}",
+            bad.join("\n")
+        );
     }
 }

@@ -119,7 +119,8 @@ pub fn get(conn: &Connection, args: GetArgs, tz: Tz) -> ToolResult {
                 |r| r.get(0),
             )
             .optional()
-            .map_err(db_err)?;
+            .map_err(db_err)?
+            .filter(|b: &String| !b.is_empty());
         match body {
             Some(b) => {
                 out.push("NOTES".to_string());
@@ -613,7 +614,7 @@ mod tests {
         let today = crate::db::now()[..10].to_string();
         assert_eq!(life(&conn, 2), format!("Created {today} by opus-x."));
         // Unknown agent: just the date.
-        conn.execute("DELETE FROM events WHERE node_id = 3", [])
+        conn.execute("UPDATE events SET type = 'imported' WHERE node_id = 3", [])
             .unwrap();
         assert_eq!(life(&conn, 3), format!("Created {today}."));
 

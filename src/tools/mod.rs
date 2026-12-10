@@ -143,10 +143,11 @@ impl Spokes {
     }
 
     #[tool(
-        description = "Change a node's fields (title, kind, ordered, priority, type, refinement, tracked, due, defer_until, aliases), replace its notes, append to them with notes_append, or append the user's words with source_append (the source itself is never replaced). The reply lists each change as old -> new. Priority: 1 urgent, 2 high, 3 normal, 4 low, or the word; 0 clears it."
+        description = "Change a node's fields (title, kind, ordered, priority, type, refinement, tracked, due, defer_until, aliases), replace its notes, append to them with notes_append (the server stamps each appended paragraph with the date, time and your agent label, so do not type dates yourself), or append the user's words with source_append (the source itself is never replaced). The reply lists each change as old -> new. Priority: 1 urgent, 2 high, 3 normal, 4 low, or the word; 0 clears it."
     )]
     async fn update(&self, Parameters(args): Parameters<UpdateArgs>) -> ToolResult {
-        self.run(move |c| store::update(c, args)).await
+        let tz = self.tz;
+        self.run(move |c| store::update(c, args, tz)).await
     }
 
     #[tool(

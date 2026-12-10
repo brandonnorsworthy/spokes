@@ -38,6 +38,7 @@ pub fn reindex(conn: &Connection, id: NodeId) -> rusqlite::Result<()> {
     let notes = [notes, source]
         .into_iter()
         .flatten()
+        .filter(|t| !t.is_empty())
         .map(|t| index_form(&t, false))
         .collect::<Vec<_>>()
         .join(" ");

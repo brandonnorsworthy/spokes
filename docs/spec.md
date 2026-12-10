@@ -15,7 +15,7 @@ The design decisions that shape everything else:
 - **Stable short IDs** like `SPOKE-142`, global and never reused, so any device or agent can refer to the same item.
 - **Two-tier reads.** Listings return one compact line per node. The long body (plan, notes, versions, links) is fetched only when asked for, so browsing stays cheap.
 - **A claim hides work in progress.** An agent that starts a task claims it; the task leaves the queue. If the agent asks you a question or goes quiet, the task returns to the top marked as needing you.
-- **Nothing is deleted.** Items are completed or dropped, and an append-only event log records who did what.
+- **Nothing is deleted.** Items are completed or dropped, and an append-only event log records who did what. Whatever an update overwrites or clears (notes, title, dates, aliases and so on) is kept in the event's `before` column. The rules are in `docs/invariants.md`.
 - **No user accounts in v1, but every row carries a user ID** so adding auth later is not a rewrite.
 
 ## Step 0: getting it running
@@ -168,7 +168,7 @@ Twelve tools with flat arguments. The count is deliberately small: every tool's 
 | `get` | One node and an outline of its children | `id`, `depth` (default 1), `notes` (default false) |
 | `search` | Find nodes by keywords, or list work by state | `query`, `scope`, `include_done`, `tracked`, `state`, `claimed_by`, `untouched_days` |
 | `add` | Create a node, or a whole nested plan in one call; without `title`, add `children` under an existing parent | `parent`, `title`, optional fields (`tracked`), `before` or `after`, `children[]` |
-| `update` | Change fields, replace or append notes | `id`, fields (`tracked`), `notes_append` |
+| `update` | Change fields, replace or append notes (an append is stamped with a `-- date time agent --` header line) | `id`, fields (`tracked`), `notes_append` |
 | `set_status` | Mark done, dropped or reopened; nothing closes over unfinished work | `id` or `ids[]`, `status` |
 | `move` | Reparent or reorder | `id`, `parent`, `before` or `after` |
 | `focus` | Place a node on, or remove it from, the global ranked list | `id`, `rank` or `before`/`after` |
