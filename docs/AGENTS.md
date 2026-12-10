@@ -101,10 +101,10 @@ All replies are plain text. Arguments are JSON. `agent` is optional on writes ex
 
 | Tool | Use it for | Key arguments |
 | --- | --- | --- |
-| `add` | One node, a whole nested plan (≤200 nodes, depth ≤8, one transaction), or several children under an existing node (pass `parent` + `children`, no `title`) | `title`, `parent` (default root), `before`/`after` (sibling id), `kind`, `ordered`, `priority`, `due`, `defer_until`, `aliases` (2–5), `recur`, `type`, `refinement`, `tracked`, `notes`, `source`, `children[]`, `agent` |
-| `update` | Change fields | `id`, `title`, `kind`, `ordered`, `priority` (`0` clears), `due`/`defer_until` (`""` clears), `aliases` (`[]` clears), `recur` (`""` stops), `type`/`refinement` (`""` clears), `tracked`, `notes` (replace!), `notes_append`, `source_append`, `agent` |
-| `set_status` | `done`, `dropped` or `open` on several ids at once. A repeating task marked done comes back with its next due date | `ids[]`, `status`, `agent` |
-| `move` | Reparent and/or reorder; the id and subtree come along | `id`, `parent`, `before`/`after`, `agent` |
+| `add` | One node, a whole nested plan (≤200 nodes, depth ≤8, one transaction), or several children under an existing node (pass `parent` + `children`, no `title`) | `title`, `parent` (default root), `before`/`after` (sibling id), `kind`, `ordered`, `priority` (1 urgent, 2 high, 3 normal, 4 low, or the word), `due`, `defer_until`, `aliases` (2–5), `recur`, `type`, `refinement`, `tracked`, `notes`, `source`, `children[]`, `agent` |
+| `update` | Change fields; the reply lists each change as `old -> new` | `id`, `title`, `kind`, `ordered`, `priority` (1 urgent, 2 high, 3 normal, 4 low, or the word; `0` clears), `due`/`defer_until` (`""` clears), `aliases` (`[]` clears), `recur` (`""` stops), `type`/`refinement` (`""` clears), `tracked`, `notes` (replace!), `notes_append`, `source_append`, `agent` |
+| `set_status` | `done`, `dropped` or `open` on several ids at once; each reply line shows the move (`SPOKE-12 open -> done  Title`). A repeating task marked done comes back with its next due date | `ids[]`, `status`, `agent` |
+| `move` | Reparent and/or reorder; the id and subtree come along; the reply names where it came from and went | `id`, `parent`, `before`/`after`, `agent` |
 | `focus` | Put a node on the global focus list, rerank it, or take it off | `id`, `rank` (1 = top), `before`/`after`, `remove`, `agent` |
 
 ### Coordination

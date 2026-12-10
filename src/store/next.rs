@@ -626,12 +626,12 @@ mod tests {
         add(&mut conn, args(None, "Home", Kind::Area)).unwrap(); // 2
         let mut project = args(Some(2), "Fix garage", Kind::Task); // 3
         project.node.ordered = Some(true);
-        project.node.priority = Some(crate::model::NumArg::Number(2));
+        project.node.priority = Some(crate::model::PriorityArg::Number(2));
         add(&mut conn, project).unwrap();
         add(&mut conn, args(Some(3), "Buy parts", Kind::Task)).unwrap(); // 4
         add(&mut conn, args(Some(3), "Install", Kind::Task)).unwrap(); // 5
         let mut urgent = args(Some(2), "Pay bill", Kind::Task); // 6
-        urgent.node.priority = Some(crate::model::NumArg::Number(1));
+        urgent.node.priority = Some(crate::model::PriorityArg::Number(1));
         add(&mut conn, urgent).unwrap();
         add(&mut conn, args(Some(2), "Someday", Kind::Task)).unwrap(); // 7
 
@@ -686,14 +686,14 @@ mod tests {
         add(&mut conn, args(None, "Second area", Kind::Area)).unwrap(); // 3
         // Oldest task in the second area; a deeper task with a level in the first.
         let mut early = args(Some(3), "In second", Kind::Task); // 4
-        early.node.priority = Some(crate::model::NumArg::Number(2));
+        early.node.priority = Some(crate::model::PriorityArg::Number(2));
         add(&mut conn, early).unwrap();
         add(&mut conn, args(Some(2), "Project", Kind::Task)).unwrap(); // 5
         let mut deep = args(Some(5), "Deep in first", Kind::Task); // 6
-        deep.node.priority = Some(crate::model::NumArg::Number(2));
+        deep.node.priority = Some(crate::model::PriorityArg::Number(2));
         add(&mut conn, deep).unwrap();
         let mut late = args(Some(2), "Late in first", Kind::Task); // 7
-        late.node.priority = Some(crate::model::NumArg::Number(2));
+        late.node.priority = Some(crate::model::PriorityArg::Number(2));
         add(&mut conn, late).unwrap();
         let out = next(
             &conn,

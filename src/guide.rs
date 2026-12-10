@@ -95,7 +95,7 @@ SEARCHING
 
 READING A LINE
   +notes has a body (get notes: true). +source has the user's original words. (2/5) means two of five
-  children are done. p1..p4 is priority; children inherit it. \"tracked\" means the user follows it.";
+  children are done. p1..p4 is priority (1 urgent, 2 high, 3 normal, 4 low; children inherit it). \"tracked\" means the user follows it.";
 
 #[cfg(test)]
 mod tests {

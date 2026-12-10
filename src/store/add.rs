@@ -9,7 +9,9 @@ use super::{
 use crate::db::{now, position};
 use crate::format::parse_date;
 use crate::hints;
-use crate::model::{DEFAULT_USER, Kind, NodeId, NumArg, ROOT_ID, Refinement, Status, WorkType};
+use crate::model::{
+    DEFAULT_USER, Kind, NodeId, PriorityArg, ROOT_ID, Refinement, Status, WorkType,
+};
 use crate::recur::{RecurArg, RecurChange};
 use crate::tools::args::{AddArgs, NodeSpec};
 
@@ -649,17 +651,19 @@ pub(crate) fn clean_updated<T>(
 
 /// 1 to 4; with `allow_clear`, 0 means "unset, inherit again".
 pub(crate) fn clean_priority(
-    raw: Option<&NumArg>,
+    raw: Option<&PriorityArg>,
     allow_clear: bool,
 ) -> Result<Option<i64>, String> {
-    match raw.map(|p| p.parse("priority")).transpose()? {
+    match raw.map(PriorityArg::parse).transpose()? {
         None => Ok(None),
         Some(0) if allow_clear => Ok(Some(0)),
         Some(p) if (1..=4).contains(&p) => Ok(Some(p)),
         Some(p) if allow_clear => Err(format!(
-            "priority must be 1 (highest) to 4, or 0 to clear it, not {p}."
+            "priority must be 1 urgent, 2 high, 3 normal or 4 low (or 0 to clear it), not {p}."
         )),
-        Some(p) => Err(format!("priority must be 1 (highest) to 4, not {p}.")),
+        Some(p) => Err(format!(
+            "priority must be 1 urgent, 2 high, 3 normal or 4 low, not {p}."
+        )),
     }
 }
 
@@ -819,7 +823,7 @@ pub(crate) mod tests {
         a.node.due = Some("next friday".into());
         assert!(add(&mut conn, a).unwrap_err().contains("YYYY-MM-DD"));
         let mut a = args(None, "x", Kind::Task);
-        a.node.priority = Some(NumArg::Number(7));
+        a.node.priority = Some(PriorityArg::Number(7));
         assert!(add(&mut conn, a).is_err());
         add(&mut conn, args(None, "Task", Kind::Task)).unwrap();
         assert!(

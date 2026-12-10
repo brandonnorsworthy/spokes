@@ -5,7 +5,7 @@
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::model::{IdArg, Kind, NumArg, SettableStatus};
+use crate::model::{IdArg, Kind, NumArg, PriorityArg, SettableStatus};
 use crate::recur::RecurArg;
 
 /// One node to create, with optional nested children (a whole plan in one call).
@@ -18,9 +18,8 @@ pub struct NodeSpec {
     pub kind: Option<Kind>,
     /// true if this node's children are steps to do in order (only the first unfinished one is actionable).
     pub ordered: Option<bool>,
-    /// 1 (highest) to 4. Omit to inherit.
-    #[schemars(with = "Option<i64>")]
-    pub priority: Option<NumArg>,
+    /// Priority: 1 urgent, 2 high, 3 normal, 4 low (a number or the word). Omit to inherit.
+    pub priority: Option<PriorityArg>,
     /// Deadline as YYYY-MM-DD.
     pub due: Option<String>,
     /// Hide from the queue until this date, YYYY-MM-DD.
@@ -129,9 +128,8 @@ pub struct UpdateArgs {
     pub kind: Option<Kind>,
     /// true if the children are steps in order.
     pub ordered: Option<bool>,
-    /// 1 (highest) to 4; 0 clears it so it inherits again.
-    #[schemars(with = "Option<i64>")]
-    pub priority: Option<NumArg>,
+    /// Priority: 1 urgent, 2 high, 3 normal, 4 low (a number or the word); 0 clears it so it inherits again.
+    pub priority: Option<PriorityArg>,
     /// Deadline YYYY-MM-DD; "" clears it.
     pub due: Option<String>,
     /// Hide until YYYY-MM-DD; "" clears it.

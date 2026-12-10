@@ -235,7 +235,7 @@ async fn walking_skeleton_over_http() {
             json!({"ids": ["SPOKE-5"], "status": "done", "agent": "it"})
         )
         .await,
-        "SPOKE-5 done  Rewire garage outlet"
+        "SPOKE-5 open -> done  Rewire garage outlet"
     );
 
     // Error paths come back as tool errors that say what to do.
@@ -340,15 +340,17 @@ async fn hints_off_over_http() {
         if hints {
             assert_eq!(
                 first,
-                "SPOKE-3 done  One\nNext: SPOKE-4 Two, the next step of SPOKE-2 Plan. Claim it before starting."
+                "SPOKE-3 open -> done  One\nNext: SPOKE-4 Two, the next step of SPOKE-2 Plan. Claim it before starting."
             );
             assert!(
-                last.starts_with("SPOKE-4 done  Two\nNext: All steps of SPOKE-2 Plan are done."),
+                last.starts_with(
+                    "SPOKE-4 open -> done  Two\nNext: All steps of SPOKE-2 Plan are done."
+                ),
                 "{last}"
             );
         } else {
-            assert_eq!(first, "SPOKE-3 done  One");
-            assert_eq!(last, "SPOKE-4 done  Two");
+            assert_eq!(first, "SPOKE-3 open -> done  One");
+            assert_eq!(last, "SPOKE-4 open -> done  Two");
         }
         server.shutdown().await;
     }
@@ -451,7 +453,7 @@ async fn tree_over_http() {
     assert_eq!(
         mcp.ok("set_status", json!({"ids": ["SPOKE-6"], "status": "done"}))
             .await,
-        "SPOKE-6 done  Map the pipeline\nNext: SPOKE-7 Write the pipeline, the next step of SPOKE-5 Deploy game to production. Claim it before starting."
+        "SPOKE-6 open -> done  Map the pipeline\nNext: SPOKE-7 Write the pipeline, the next step of SPOKE-5 Deploy game to production. Claim it before starting."
     );
     let walked = mcp.ok("get", json!({"id": "SPOKE-5"})).await;
     assert!(walked.contains("(1/6)"), "{walked}");
@@ -498,7 +500,7 @@ async fn tree_over_http() {
             json!({"id": "SPOKE-7", "notes_append": "Used deploy.yml.", "agent": "it"})
         )
         .await,
-        "Updated SPOKE-7  Write the pipeline  (notes appended)\nNext: Recording progress? Claim it so other agents skip it."
+        "Updated SPOKE-7 Write the pipeline: notes +16 chars\nNext: Recording progress? Claim it so other agents skip it."
     );
     // SPOKE-1006: get hints at claiming only the step to start, not a later one.
     let start = mcp.ok("get", json!({"id": "SPOKE-7"})).await;
@@ -541,7 +543,7 @@ async fn tree_over_http() {
             json!({"id": "SPOKE-11", "title": "Retro and write-up", "priority": 2})
         )
         .await,
-        "Updated SPOKE-11  Retro and write-up  (title, priority)"
+        "Updated SPOKE-11 Retro and write-up: title \"Retro\" -> \"Retro and write-up\"; priority none -> 2 high"
     );
     mcp.ok("update", json!({"id": "SPOKE-11", "priority": 0}))
         .await;
@@ -569,7 +571,7 @@ async fn tree_over_http() {
         mcp.ok("move", json!({"id": "SPOKE-11", "parent": "SPOKE-4"}))
             .await,
         // SPOKE-11 sat after the done step, so it was next; leaving hands that back.
-        "Moved SPOKE-11  Retro and write-up  (under SPOKE-4 Skyforge, 2 of 2)\nNext: The next step of SPOKE-5 Deploy game to production is now SPOKE-8 Add secrets."
+        "Moved SPOKE-11  Retro and write-up  (from SPOKE-5 Deploy game to production to SPOKE-4 Skyforge, 2 of 2)\nNext: The next step of SPOKE-5 Deploy game to production is now SPOKE-8 Add secrets."
     );
     let sky = mcp.ok("get", json!({"id": "SPOKE-4"})).await;
     assert!(
@@ -2334,7 +2336,7 @@ async fn recurrence_over_http() {
         .await;
     assert!(
         out.starts_with(&format!(
-            "{review} dropped  Weekly review  (it stops repeating)\n"
+            "{review} open -> dropped  Weekly review  (it stops repeating)\n"
         )),
         "{out}"
     );
@@ -2391,13 +2393,13 @@ async fn recurrence_over_http() {
     let e = err(&mcp, "move", json!({"id": looped, "parent": plan})).await;
     assert!(e.contains("has ordered steps"), "{e}");
     let out = mcp.ok("update", json!({"id": looped, "recur": ""})).await;
-    assert!(out.ends_with("(recur cleared)"), "{out}");
+    assert!(out.ends_with("-> none"), "{out}");
     mcp.ok("update", json!({"id": bag, "ordered": true})).await;
     let out = mcp
         .ok("set_status", json!({"ids": [looped], "status": "done"}))
         .await;
     assert!(
-        out.starts_with(&format!("{looped} done  Loop")) && !out.contains("repeats"),
+        out.starts_with(&format!("{looped} open -> done  Loop")) && !out.contains("repeats"),
         "{out}"
     );
 
@@ -2798,7 +2800,7 @@ async fn source_field_over_http() {
             json!({"id": idea, "source_append": "follow-up: make it blue"}),
         )
         .await;
-    assert!(out.contains("source appended"), "{out}");
+    assert!(out.contains("source +23 chars"), "{out}");
     let full = m.ok("get", json!({"id": idea, "notes": true})).await;
     assert!(
         full.contains("can you make a zebra thing?\n\nfollow-up: make it blue\nNOTES"),
@@ -3181,7 +3183,7 @@ async fn tracked_mark_is_set_shown_found_and_cleared() {
     // Another node, tracked by update; tracking twice keeps the first time.
     let other = first_id(&m.ok("add", json!({"title": "Zebra other"})).await);
     let reply = m.ok("update", json!({"id": other, "tracked": true})).await;
-    assert!(reply.ends_with("(tracked)"), "{reply}");
+    assert!(reply.ends_with("tracked false -> true"), "{reply}");
     let n: i64 = other.trim_start_matches("SPOKE-").parse().unwrap();
     // 2026-11-27 23:30 UTC is 2026-11-28 12:30 in Auckland (UTC+13).
     db(&path)
@@ -3207,7 +3209,7 @@ async fn tracked_mark_is_set_shown_found_and_cleared() {
 
     // Cleared, and logged in the node's events.
     let reply = m.ok("update", json!({"id": other, "tracked": false})).await;
-    assert!(reply.ends_with("(untracked)"), "{reply}");
+    assert!(reply.ends_with("tracked true -> false"), "{reply}");
     let found = m.ok("search", find("")).await;
     assert!(!found.contains("Zebra other"), "{found}");
     let got = m.ok("get", json!({"id": other})).await;
@@ -4207,5 +4209,146 @@ async fn duplicate_warning_survives_hints_off_over_http() {
         "{out}"
     );
     assert!(!out.contains("Next: "), "{out}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// SPOKE-199: priority takes the number or its name; SPOKE-210: update, set_status and
+/// move say what they changed.
+#[tokio::test]
+async fn priority_words_and_old_to_new_replies_over_http() {
+    let dir = temp_dir("priority-words");
+    let server = start(&dir.join("spokes.db")).await;
+    let mcp = Mcp::new(server.addr);
+    let area = add_node(
+        &mcp,
+        json!({"title": "Area", "kind": "area", "priority": "High", "children": [
+            {"title": "Child", "priority": "urgent"},
+            {"title": "Medium one", "priority": "Medium"},
+            {"title": "Low one", "priority": "low"},
+            {"title": "Numeric text", "priority": "3"}]}),
+    )
+    .await;
+    // The schema offers both forms, so integer-only clients keep working.
+    let tools = mcp.rpc("tools/list", json!({})).await;
+    let update = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "update")
+        .unwrap();
+    let schema = update["inputSchema"]["properties"]["priority"].to_string();
+    assert!(
+        schema.contains("integer") && schema.contains("string"),
+        "{schema}"
+    );
+    let c = db(&dir.join("spokes.db"));
+    let prio = |title: &str| -> Option<i64> {
+        db(&dir.join("spokes.db"))
+            .query_row(
+                "SELECT priority FROM nodes WHERE title = ?1",
+                [title],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(prio("Area"), Some(2));
+    assert_eq!(prio("Child"), Some(1));
+    assert_eq!(prio("Medium one"), Some(2));
+    assert_eq!(prio("Low one"), Some(4));
+    assert_eq!(prio("Numeric text"), Some(3));
+
+    // A bad word is refused and nothing is written.
+    let e = err(&mcp, "add", json!({"title": "Nope", "priority": "soon"})).await;
+    assert!(e.contains("1 urgent, 2 high, 3 normal, 4 low"), "{e}");
+    let e = err(&mcp, "update", json!({"id": "SPOKE-3", "priority": "soon"})).await;
+    assert!(e.contains("urgent"), "{e}");
+    assert_eq!(prio("Child"), Some(1));
+    let nope: i64 = c
+        .query_row("SELECT count(*) FROM nodes WHERE title = 'Nope'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(nope, 0);
+
+    // update says old -> new, with names.
+    let out = mcp
+        .ok("update", json!({"id": "SPOKE-3", "priority": "Normal"}))
+        .await;
+    assert_eq!(out, "Updated SPOKE-3 Child: priority 1 urgent -> 3 normal");
+    let out = mcp
+        .ok("update", json!({"id": "SPOKE-3", "priority": 3}))
+        .await;
+    assert_eq!(out, "Updated SPOKE-3 Child: priority 3 normal (unchanged)");
+    // Cleared: it inherits the area's level again.
+    let out = mcp
+        .ok("update", json!({"id": "SPOKE-3", "priority": 0}))
+        .await;
+    assert_eq!(
+        out,
+        format!("Updated SPOKE-3 Child: priority 3 normal -> inherits 2 high from {area}")
+    );
+    let out = mcp.ok("update", json!({"id": area, "priority": 0})).await;
+    assert_eq!(out, format!("Updated {area} Area: priority 2 high -> none"));
+
+    let out = mcp
+        .ok(
+            "update",
+            json!({"id": "SPOKE-3", "title": "Renamed", "due": "2026-12-20", "notes": "twelve chars"}),
+        )
+        .await;
+    assert_eq!(
+        out,
+        "Updated SPOKE-3 Renamed: title \"Child\" -> \"Renamed\"; due none -> 2026-12-20; notes replaced (0 -> 12 chars)"
+    );
+    let out = mcp
+        .ok("update", json!({"id": "SPOKE-3", "notes_append": "more"}))
+        .await;
+    assert!(
+        out.starts_with("Updated SPOKE-3 Renamed: notes +4 chars"),
+        "{out}"
+    );
+    let out = mcp
+        .ok("update", json!({"id": "SPOKE-3", "notes": ""}))
+        .await;
+    assert!(out.contains("notes cleared (18 chars)"), "{out}");
+    let out = mcp
+        .ok("update", json!({"id": "SPOKE-3", "aliases": ["a", "b"]}))
+        .await;
+    assert!(out.ends_with("aliases [] -> [a, b]"), "{out}");
+    let long = "x".repeat(80);
+    let out = mcp
+        .ok("update", json!({"id": "SPOKE-3", "title": long}))
+        .await;
+    assert!(
+        out.contains(&format!("\"Renamed\" -> \"{}…\"", "x".repeat(60))),
+        "{out}"
+    );
+
+    // set_status and move name the transition.
+    let out = mcp
+        .ok("set_status", json!({"ids": ["SPOKE-4"], "status": "done"}))
+        .await;
+    assert_eq!(out, "SPOKE-4 open -> done  Medium one");
+    let out = mcp
+        .ok("set_status", json!({"ids": ["SPOKE-4"], "status": "open"}))
+        .await;
+    assert_eq!(out, "SPOKE-4 done -> open  Medium one");
+    mcp.ok("claim", json!({"id": "SPOKE-5", "agent": "t"}))
+        .await;
+    let out = mcp
+        .ok("set_status", json!({"ids": ["SPOKE-5"], "status": "done"}))
+        .await;
+    assert_eq!(out, "SPOKE-5 in_progress -> done  Low one");
+    let other = add_node(&mcp, json!({"title": "Other", "kind": "area"})).await;
+    let out = mcp
+        .ok("move", json!({"id": "SPOKE-6", "parent": other}))
+        .await;
+    assert!(
+        out.starts_with(&format!(
+            "Moved SPOKE-6  Numeric text  (from {area} Area to {other} Other, 1 of 1)"
+        )),
+        "{out}"
+    );
+    server.shutdown().await;
     let _ = std::fs::remove_dir_all(dir);
 }
