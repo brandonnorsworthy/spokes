@@ -342,6 +342,33 @@ mod tests {
     }
 
     #[test]
+    fn long_ancestor_titles_are_cut_with_ids_unless_full_paths() {
+        let (mut conn, dir) = temp_db("get-long-path");
+        let long_a = "Alpha ancestor with a very long descriptive title indeed";
+        let long_b = "Supercalifragilisticexpialidocious_and_more_without_spaces";
+        add(&mut conn, args(None, long_a, Kind::Area)).unwrap(); // 2
+        add(&mut conn, args(Some(2), long_b, Kind::Task)).unwrap(); // 3
+        add(&mut conn, args(Some(3), "Short", Kind::Task)).unwrap(); // 4
+        let own = "Own title that is also well over forty characters long";
+        add(&mut conn, args(Some(4), own, Kind::Task)).unwrap(); // 5
+        let out = get(&conn, get_args(Some(5), None), chrono_tz::UTC).unwrap();
+        let path = out.lines().nth(1).unwrap();
+        assert_eq!(
+            path,
+            "Alpha ancestor with a very long… (SPOKE-2) / Supercalifragilisticexpialidocious_and_m… (SPOKE-3) / Short (SPOKE-4)"
+        );
+        assert!(out.lines().next().unwrap().contains(own));
+        let mut a = get_args(Some(5), None);
+        a.full_paths = Some(true);
+        let out = get(&conn, a, chrono_tz::UTC).unwrap();
+        assert_eq!(
+            out.lines().nth(1).unwrap(),
+            format!("{long_a} (SPOKE-2) / {long_b} (SPOKE-3) / Short (SPOKE-4)")
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn deep_path_shows_last_three_ancestors_with_ids_unless_full_paths() {
         let (mut conn, dir) = temp_db("get-deep-path");
         add(&mut conn, args(None, "Personal", Kind::Area)).unwrap(); // 2

@@ -104,7 +104,7 @@ impl Spokes {
     }
 
     #[tool(
-        description = "Find nodes by keywords. Pass several at once as alternatives (\"server homelab nas proxmox\"): names, synonyms, likely spellings. Tolerates typos. A node id (958, SPOKE-958) puts that node first. Each result shows its path (last 3 ancestors with ids; full_paths for all). Nodes matching more of the rarer words rank first and much weaker matches are left out (match: \"any\" for all, \"all\" to need every word). Search before adding. type, refinement and tracked filter; with an empty query they list every match. To find leftover work, filter by state (stalled, claimed, in_progress, waiting, open, children_done, under_closed), claimed_by or untouched_days: it also lists tasks under held or waiting parents, with the holder and claim expiry."
+        description = "Find nodes by keywords. Pass several at once as alternatives (\"server homelab nas proxmox\"): names, synonyms, likely spellings. Tolerates typos. A node id (958, SPOKE-958) puts that node first. Each result shows its path (last 3 ancestors with ids, long titles cut; full_paths for all, uncut). Nodes matching more of the rarer words rank first and much weaker matches are left out (match: \"any\" for all, \"all\" to need every word). Search before adding. type, refinement and tracked filter; with an empty query they list every match. To find leftover work, filter by state (stalled, claimed, in_progress, waiting, open, children_done, under_closed), claimed_by or untouched_days: it also lists tasks under held or waiting parents, with the holder and claim expiry."
     )]
     async fn search(&self, Parameters(args): Parameters<SearchArgs>) -> ToolResult {
         let today = today_in(self.tz);
@@ -128,7 +128,7 @@ impl Spokes {
     }
 
     #[tool(
-        description = "Show one node, its path (last 3 ancestors with ids; full_paths for all), who holds it, and an outline of its children (depth levels, default 1). Ordered steps are numbered and the actionable one is marked <- next. Notes only with notes: true; recent history with history: true."
+        description = "Show one node, its path (last 3 ancestors with ids, long titles cut; full_paths for all, uncut), who holds it, and an outline of its children (depth levels, default 1). Ordered steps are numbered and the actionable one is marked <- next. Notes only with notes: true; recent history with history: true."
     )]
     async fn get(&self, Parameters(args): Parameters<GetArgs>) -> ToolResult {
         let tz = self.tz;

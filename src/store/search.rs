@@ -1309,7 +1309,7 @@ fn path_of(meta: &HashMap<NodeId, Meta>, id: NodeId, full: bool) -> String {
     let mut up: Vec<String> = lineage(meta, id)
         .skip(1)
         .filter(|(_, m)| m.parent.is_some())
-        .map(|(a, m)| format!("{} ({a})", m.title))
+        .map(|(a, m)| super::path_entry(&m.title, a, full))
         .collect();
     up.reverse();
     super::join_path(&up, full)
@@ -1685,6 +1685,35 @@ mod tests {
         );
         assert!(
             line_of(&out, "Zebra solo").ends_with("in To do (top level)"),
+            "{out}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn long_ancestor_titles_are_cut_in_search_paths() {
+        let (mut conn, dir) = temp_db("search-long-path");
+        let long = "Alpha ancestor with a very long descriptive title indeed";
+        add::add(&mut conn, args(None, long, Kind::Area)).unwrap(); // 2
+        add::add(&mut conn, args(Some(2), "Mid", Kind::Task)).unwrap(); // 3
+        add::add(&mut conn, args(Some(3), "Zebra leaf", Kind::Task)).unwrap(); // 4
+        let out = search(
+            &conn,
+            search_args("zebra", None, None),
+            today(),
+            chrono_tz::UTC,
+        )
+        .unwrap();
+        assert!(
+            line_of(&out, "Zebra leaf")
+                .ends_with("in Alpha ancestor with a very long… (SPOKE-2) / Mid (SPOKE-3)"),
+            "{out}"
+        );
+        let mut a = search_args("zebra", None, None);
+        a.full_paths = Some(true);
+        let out = search(&conn, a, today(), chrono_tz::UTC).unwrap();
+        assert!(
+            line_of(&out, "Zebra leaf").contains(&format!("{long} (SPOKE-2)")),
             "{out}"
         );
         let _ = std::fs::remove_dir_all(dir);

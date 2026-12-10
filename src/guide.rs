@@ -91,7 +91,7 @@ SEARCHING
   any keyword, match: \"all\" only nodes with every keyword. \"(matched 2 of 3: a, b)\" says which words a
   partial match had. \"+N more ... Pass offset: 10\" gives the next page. Paths (in search
   and get) show the last 3 ancestors with ids (\"… / Spokes (SPOKE-5) / agent-feedback (SPOKE-182)\");
-  full_paths: true shows all.
+  Ancestor titles over 40 chars are cut with \"…\" (ids stay whole). full_paths: true shows all, uncut.
 
 READING A LINE
   +notes has a body (get notes: true). +source has the user's original words. (2/5) means two of five
