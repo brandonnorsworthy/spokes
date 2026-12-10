@@ -539,7 +539,8 @@ fn append_notes(conn: &Connection, id: NodeId, text: &str) -> Result<(), String>
             |r| r.get(0),
         )
         .optional()
-        .map_err(db_err)?;
+        .map_err(db_err)?
+        .filter(|b: &String| !b.is_empty());
     let body = match old {
         Some(old) => format!("{old}\n\n{text}"),
         None => text.to_string(),

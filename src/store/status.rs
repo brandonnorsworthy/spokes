@@ -7,8 +7,8 @@
 use rusqlite::{Connection, params};
 
 use super::{
-    ToolResult, ancestors, children, clean_agent, db_err, load, log_event, renew_leases, require,
-    touch,
+    ToolResult, ancestors, children, clean_agent, db_err, load, log_event, log_event_before,
+    renew_leases, require, touch,
 };
 use chrono::NaiveDate;
 
@@ -412,7 +412,13 @@ fn recur(
     if reopened > 0 {
         detail.push_str(&format!(", {reopened} steps reopened"));
     }
-    log_event(conn, id, now, agent, "recurred", &detail).map_err(db_err)?;
+    // The repeat moved due, defer and the rule: keep what they were (invariants.md rule 1).
+    let before = serde_json::json!({
+        "due": node.due_at,
+        "defer_until": node.defer_until,
+        "recur": node.recur,
+    });
+    log_event_before(conn, id, now, agent, "recurred", &detail, Some(&before)).map_err(db_err)?;
     touch(conn, id, now).map_err(db_err)?;
     renew_leases(conn, id, agent, now).map_err(db_err)?;
 

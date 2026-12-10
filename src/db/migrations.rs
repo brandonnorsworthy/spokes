@@ -78,6 +78,10 @@ const STEPS: &[Step] = &[
     // Set through MCP only; spokes-view lists tracked nodes with their progress. A 0.14.x server
     // refuses a database at this version, so a rollback restores a backup.
     Step::Sql("ALTER TABLE nodes ADD COLUMN tracked_at TEXT"),
+    // 7: what an update overwrote or cleared (SPOKE-773): a JSON object of the previous values,
+    // keyed by field name; NULL on older rows and on events that overwrite nothing. A 0.38.x
+    // server refuses a database at this version, so a rollback restores a backup.
+    Step::Sql("ALTER TABLE events ADD COLUMN before TEXT"),
 ];
 
 fn search_index(tx: &Transaction<'_>) -> rusqlite::Result<()> {
@@ -248,5 +252,30 @@ mod tests {
         assert_eq!(notes, "keep me");
         conn.execute("UPDATE nodes SET tracked_at = 'x' WHERE id = 2", [])
             .unwrap();
+    }
+
+    /// A schema-6 database gains a nullable `events.before` and keeps every row.
+    #[test]
+    fn step_seven_adds_event_before_and_keeps_rows() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        apply_to(&mut conn, 6).unwrap();
+        conn.execute_batch(
+            "INSERT INTO nodes (id, parent_id, position, kind, title, created_at, updated_at, touched_at)
+             VALUES (1, NULL, 'a', 'area', 'To do', 't', 't', 't');
+             INSERT INTO events (node_id, at, type, detail) VALUES (1, 't', 'updated', 'title');",
+        )
+        .unwrap();
+        apply(&mut conn).unwrap();
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, latest());
+        assert!(version >= 7);
+        let row: (String, Option<String>) = conn
+            .query_row("SELECT detail, before FROM events", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(row, ("title".to_string(), None));
     }
 }

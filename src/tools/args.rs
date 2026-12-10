@@ -151,7 +151,7 @@ pub struct UpdateArgs {
     pub refinement: Option<String>,
     /// true tracks it (the user follows it; spokes-view lists it with its progress), false stops tracking. Changes nothing about status, priority, focus or next.
     pub tracked: Option<bool>,
-    /// Replaces the whole notes body; "" clears it. To add to it, use notes_append instead.
+    /// Replaces the whole notes body; "" clears it. The old body is kept in the event log, but agents should not rely on that. To add to it, use notes_append instead.
     pub notes: Option<String>,
     /// Text appended to the end of the notes (e.g. what you did, findings).
     pub notes_append: Option<String>,

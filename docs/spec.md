@@ -15,7 +15,7 @@ The design decisions that shape everything else:
 - **Stable short IDs** like `SPOKE-142`, global and never reused, so any device or agent can refer to the same item.
 - **Two-tier reads.** Listings return one compact line per node. The long body (plan, notes, versions, links) is fetched only when asked for, so browsing stays cheap.
 - **A claim hides work in progress.** An agent that starts a task claims it; the task leaves the queue. If the agent asks you a question or goes quiet, the task returns to the top marked as needing you.
-- **Nothing is deleted.** Items are completed or dropped, and an append-only event log records who did what.
+- **Nothing is deleted.** Items are completed or dropped, and an append-only event log records who did what. Whatever an update overwrites or clears (notes, title, dates, aliases and so on) is kept in the event's `before` column. The rules are in `docs/invariants.md`.
 - **No user accounts in v1, but every row carries a user ID** so adding auth later is not a rewrite.
 
 ## Step 0: getting it running
