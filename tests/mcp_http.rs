@@ -4352,3 +4352,47 @@ async fn priority_words_and_old_to_new_replies_over_http() {
     server.shutdown().await;
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// SPOKE-305: set_status takes `id`, `ids` or both.
+#[tokio::test]
+async fn set_status_takes_id_or_ids_over_http() {
+    let dir = temp_dir("status-id");
+    let server = start(&dir.join("spokes.db")).await;
+    let mcp = Mcp::new(server.addr);
+    mcp.ok(
+        "add",
+        json!({"title": "Batch", "kind": "area", "children": [
+            {"title": "One"}, {"title": "Two"}, {"title": "Three"}]}),
+    )
+    .await;
+    let out = mcp
+        .ok("set_status", json!({"id": "SPOKE-3", "status": "done"}))
+        .await;
+    assert_eq!(out, "SPOKE-3 open -> done  One");
+    // Both given: merged in order, the repeated id once.
+    let out = mcp
+        .ok(
+            "set_status",
+            json!({"id": "SPOKE-4", "ids": ["SPOKE-5", "4"], "status": "done"}),
+        )
+        .await;
+    assert_eq!(
+        out,
+        "SPOKE-4 open -> done  Two\nSPOKE-5 open -> done  Three"
+    );
+    // Neither: refused, and the schema marks both optional.
+    let e = err(&mcp, "set_status", json!({"status": "open"})).await;
+    assert!(e.starts_with("set_status needs id or ids"), "{e}");
+    let tools = mcp.rpc("tools/list", json!({})).await;
+    let tool = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "set_status")
+        .unwrap();
+    assert_eq!(tool["inputSchema"]["required"], json!(["status"]));
+    let out = mcp.ok("get", json!({"id": "SPOKE-2"})).await;
+    assert_eq!(out.matches(" done  ").count(), 3, "{out}");
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}

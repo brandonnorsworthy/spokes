@@ -603,7 +603,8 @@ mod tests {
         set_status(
             conn,
             SetStatusArgs {
-                ids: vec![IdArg::Text(id.to_string())],
+                id: None,
+                ids: Some(vec![IdArg::Text(id.to_string())]),
                 status,
                 agent: None,
             },

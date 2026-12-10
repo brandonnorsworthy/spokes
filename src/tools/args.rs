@@ -108,9 +108,12 @@ pub struct NextArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SetStatusArgs {
-    /// Node ids, e.g. ["SPOKE-12", "SPOKE-13"].
-    #[schemars(with = "Vec<String>")]
-    pub ids: Vec<IdArg>,
+    /// One node id, e.g. "SPOKE-12". Pass id, ids or both.
+    #[schemars(with = "Option<String>")]
+    pub id: Option<IdArg>,
+    /// Several node ids, e.g. ["SPOKE-12", "SPOKE-13"]. Merged with id; duplicates are dropped.
+    #[schemars(with = "Option<Vec<String>>")]
+    pub ids: Option<Vec<IdArg>>,
     /// "done" (finished), "dropped" (won't do; replaces delete) or "open" (reopen).
     pub status: SettableStatus,
     /// Your agent label, the same all session (e.g. "opus-red"). Optional; it logs who acted and renews your claim. No need to mention it to the user.
