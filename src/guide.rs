@@ -94,12 +94,44 @@ SEARCHING
   full_paths: true shows all.
 
 READING A LINE
-  +notes has a body (get notes: true). +source has the user's original words. (2/5) means two of five
-  children are done. p1..p4 is priority (1 urgent, 2 high, 3 normal, 4 low; children inherit it). \"tracked\" means the user follows it.";
+  A node line is: id, kind or status, then flags, then the title. Flags, in the order they appear:
+  area / task        what it is (get and search lines; an open task in an outline shows just \"open\").
+  open, done, ...    the status when it is not plain open; \"by NAME\" after in_progress names who holds it.
+  p1..p4             priority: 1 urgent, 2 high, 3 normal, 4 low. Children inherit it (get shows only a level set on the node itself).
+  bug, planned, ...  the type, then the refinement, when set.
+  focus #3           place 3 on the focus list.
+  due Nov 20         the deadline. due today on the day itself, overdue Nov 10 once it has passed.
+  (after parent's Nov 20)  its own due date is later than a deadline above it.
+  deferred until X   hidden from next until that date.
+  repeats            a repeating task: done brings it back with the next due date.
+  ordered            its children are steps, to do in order.
+  (2/5)              two of its five children are done (areas show none).
+  +notes             a notes body exists; get notes: true reads it.
+  +source            the user's original words are kept; get notes: true shows them.
+  tracked            the user follows it (get adds \"Tracked since DATE\").
+  unplanned          an open task with no children and no notes, so nobody has written anything down
+                     for it yet. Not a refinement value, and never shown on areas, repeating tasks or
+                     ordered steps.
+  <- next            in an outline: the one step of an ordered parent that is actionable now.
+  next: SPOKE-9 T    in next: the step of an ordered project to do now.
+  NEEDS YOU          top of next: waiting (a question for the user), answered (the user replied;
+                     claim it and read the notes) or stalled (a claim ran out; take it over).
+  FOCUS, DUE SOON, UP NEXT  the sections of next; STALE lists untouched 41d (idle that long).
+  held by X until T  a live claim (get says \"claimed by X until T\"); claim by X expired ... is a stalled one.
+  (matched 2 of 3: a, b), alias \"x\"  why a search hit matched; in PATH is where it sits.
+  (no children), (3 dropped not shown)  end of an outline.";
 
 #[cfg(test)]
 mod tests {
     use super::GUIDE;
+
+    /// Every label a node line can carry (`format::LABELS`) is explained in the guide.
+    #[test]
+    fn explains_every_label_a_line_can_show() {
+        for label in crate::format::LABELS {
+            assert!(GUIDE.contains(label), "guide misses the label {label:?}");
+        }
+    }
     use crate::model::{Refinement, WorkType};
 
     /// The guide must name every refinement, type and status the server accepts, so a new

@@ -132,6 +132,44 @@ pub fn earliest<'a>(a: Option<&'a str>, b: Option<&'a str>) -> Option<&'a str> {
     }
 }
 
+/// Every label a node line can carry, as it is printed in `get`, `search` and `next`. The
+/// guide must explain each one (a test in `guide.rs` checks it), so add a label here when a
+/// line gains one.
+pub const LABELS: &[&str] = &[
+    "p1",
+    "focus #",
+    "due today",
+    "overdue",
+    "(after parent's",
+    "deferred until",
+    "repeats",
+    "ordered",
+    "(2/5)",
+    "+notes",
+    "+source",
+    "tracked",
+    "unplanned",
+    "<- next",
+    "next:",
+    "NEEDS YOU",
+    "FOCUS",
+    "DUE SOON",
+    "UP NEXT",
+    "STALE",
+    "waiting",
+    "answered",
+    "stalled",
+    "untouched",
+    "held by",
+    "claim by",
+    "matched",
+    "alias",
+    "by NAME",
+    "(no children)",
+    "dropped not shown",
+    "Tracked since",
+];
+
 /// Flags shared by every line style: priority, dates, order, progress, notes, plan state.
 /// `parent_due` is the earliest due date above the node; a later own due date gets a warning.
 fn detail_flags(node: &Node, today: NaiveDate, parent_due: Option<&str>, out: &mut Vec<String>) {
