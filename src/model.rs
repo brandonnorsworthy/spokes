@@ -402,6 +402,10 @@ pub struct Node {
     pub has_notes: bool,
     /// The user's raw words are stored on the node (`source`).
     pub has_source: bool,
+    /// A roadmap page is attached (any version; `get document: "roadmap"` reads it).
+    pub has_roadmap: bool,
+    /// A takeaway page is attached.
+    pub has_takeaway: bool,
     /// A step of a written plan: the parent is a task with ordered children.
     pub is_step: bool,
     /// Direct children that are not dropped.

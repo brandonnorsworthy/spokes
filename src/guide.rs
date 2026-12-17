@@ -133,6 +133,8 @@ READING A LINE
   (2/5)              two of its five children are done (areas show none).
   +notes             a notes body exists; get notes: true reads it.
   +source            the user's original words are kept; get notes: true shows them.
+  +roadmap           a roadmap page is attached: get document: \"roadmap\" returns it (a condensed status).
+  +takeaway          a takeaway page is attached (a spike's findings): get document: \"takeaway\".
   tracked            the user follows it (get adds \"Tracked since DATE\").
   blocked            a task waiting on an unfinished blocker (its own, or a parent's): next skips it.
   unplanned          an open task with no children and no notes, so nobody has written anything down

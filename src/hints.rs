@@ -492,6 +492,8 @@ mod tests {
             touched_at: "2026-11-01T00:00:00Z".into(),
             has_notes: false,
             has_source: false,
+            has_roadmap: false,
+            has_takeaway: false,
             is_step: false,
             child_total: 0,
             child_done: 0,
@@ -832,6 +834,8 @@ mod tests {
     fn claim_points_at_source_only_when_the_reply_does_not() {
         let spoken = Node {
             has_source: true,
+            has_roadmap: false,
+            has_takeaway: false,
             ..node(4, "Idea")
         };
         assert_eq!(

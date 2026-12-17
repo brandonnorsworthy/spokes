@@ -2055,6 +2055,16 @@ async fn node_detail_lists_documents() {
     assert_eq!(docs[1]["version"], 1);
     assert_eq!(docs[1]["versions"], 1);
     assert_eq!(docs[1]["title"], "Plan");
+    // The node's own flags (also on every /api/tree node), so a viewer can mark it.
+    assert_eq!(v["node"]["has_roadmap"], true, "{v}");
+    assert_eq!(v["node"]["has_takeaway"], true, "{v}");
+    let tree = m.j("/api/tree").await;
+    let nodes = tree["nodes"].as_array().unwrap();
+    let plan = nodes.iter().find(|n| n["id"] == id).unwrap();
+    assert_eq!(plan["has_roadmap"], true, "{plan}");
+    let root = nodes.iter().find(|n| n["id"] == 1).unwrap();
+    assert_eq!(root["has_roadmap"], false, "{root}");
+    assert_eq!(root["has_takeaway"], false, "{root}");
     server.shutdown().await;
     let _ = std::fs::remove_dir_all(dir);
 }
