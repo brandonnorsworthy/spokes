@@ -75,11 +75,14 @@ pub fn clean(arg: &DocumentArg) -> Result<CleanDoc, String> {
         .take(512)
         .collect::<String>()
         .to_ascii_lowercase();
+    if html
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t' | '\u{c}'))
+    {
+        return Err(not_a_page("binary data (a file, not text)"));
+    }
     if !(head.starts_with("<!doctype html") || head.contains("<html")) {
-        return Err(
-            "document html must be a whole HTML page, starting with <!DOCTYPE html> or <html>."
-                .to_string(),
-        );
+        return Err(not_a_page(looks_like(&head)));
     }
     let title = match arg.title.as_deref().map(str::trim) {
         None | Some("") => None,
@@ -96,6 +99,37 @@ pub fn clean(arg: &DocumentArg) -> Result<CleanDoc, String> {
         loads_remote: loads_remote(html),
         html: html.to_string(),
     })
+}
+
+/// The refusal for anything that is not a whole HTML page, naming what it looks like.
+fn not_a_page(what: &str) -> String {
+    format!(
+        "document html must be a whole, self-contained HTML page (like an artifact), starting with <!DOCTYPE html> or <html>; this looks like {what}. Markdown, JSON, plain text, images and other files are not accepted: build the page as HTML with inline CSS, script and SVG, or put plain findings in notes instead. Nothing was saved."
+    )
+}
+
+/// A rough guess at what a refused document is, from its start (already lowercased).
+fn looks_like(head: &str) -> &'static str {
+    let h = head.trim_start();
+    if h.starts_with('{') || h.starts_with('[') {
+        "JSON"
+    } else if h.starts_with("data:") || h.starts_with("ivbor") || h.starts_with("/9j/") {
+        "an encoded image or file"
+    } else if h.starts_with("http://") || h.starts_with("https://") || h.starts_with("file:") {
+        "a link (send the page itself, not its address)"
+    } else if h.starts_with("<svg") {
+        "a bare SVG (wrap it in a page)"
+    } else if h.starts_with('<') {
+        "an HTML fragment (the page needs its <html> wrapper)"
+    } else if h.starts_with('#')
+        || h.starts_with("- ")
+        || h.starts_with("* ")
+        || h.contains("\n## ")
+    {
+        "Markdown"
+    } else {
+        "plain text"
+    }
 }
 
 /// Whether the page tries to load something from the network (a script, stylesheet,
@@ -322,11 +356,22 @@ mod tests {
                 .contains("roadmap")
         );
         assert!(clean(&arg("roadmap", "   ")).unwrap_err().contains("empty"));
-        assert!(
-            clean(&arg("roadmap", "# markdown"))
-                .unwrap_err()
-                .contains("whole HTML page")
-        );
+        for (input, says) in [
+            ("# markdown\n\nhi", "looks like Markdown"),
+            ("{\"a\": 1}", "looks like JSON"),
+            ("data:image/png;base64,iVBOR", "encoded image"),
+            ("iVBORw0KGgoAAAANSUhEUg", "encoded image"),
+            ("https://claude.ai/artifact/x", "a link"),
+            ("<svg viewBox='0 0 1 1'></svg>", "bare SVG"),
+            ("<div>part of a page</div>", "HTML fragment"),
+            ("just some words", "plain text"),
+            ("<!DOCTYPE html>\u{0}\u{1}PK", "binary data"),
+        ] {
+            let err = clean(&arg("roadmap", input)).unwrap_err();
+            assert!(err.contains(says), "{input:?}: {err}");
+            assert!(err.contains("self-contained HTML page"), "{err}");
+            assert!(err.contains("Nothing was saved"), "{err}");
+        }
         let big = format!("<!DOCTYPE html>{}", "x".repeat(MAX_BYTES));
         assert!(
             clean(&arg("roadmap", &big))

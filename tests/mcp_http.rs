@@ -5243,6 +5243,16 @@ async fn documents_over_http() {
             .any(|l| l.starts_with("Documents: roadmap v2 of 2")),
         "{get}"
     );
+    // A parent's outline marks the child that has a page, and so does search.
+    let parent_get = mcp.ok("get", json!({})).await;
+    assert!(
+        parent_get
+            .lines()
+            .any(|l| l.contains(&id) && l.contains("+roadmap") && !l.contains("+takeaway")),
+        "{parent_get}"
+    );
+    let found = mcp.ok("search", json!({"query": "Plan"})).await;
+    assert!(found.contains("+roadmap"), "{found}");
 
     let doc = mcp
         .ok("get", json!({"id": id, "document": "roadmap"}))
@@ -5288,7 +5298,7 @@ async fn document_refusals_leave_nothing_stored() {
         (json!({"kind": "roadmap", "html": big}), "512 KiB"),
         (
             json!({"kind": "roadmap", "html": "# markdown"}),
-            "whole HTML page",
+            "self-contained HTML page",
         ),
         (json!({"kind": "slides", "html": page("x")}), "roadmap"),
         (json!({"kind": "roadmap", "html": "  "}), "empty"),

@@ -112,6 +112,9 @@ pub struct ViewNode {
     pub repeat: Option<String>,
     pub has_notes: bool,
     pub has_source: bool,
+    /// (0.44.0) A roadmap / takeaway page is attached; `/api/nodes/{id}` lists them.
+    pub has_roadmap: bool,
+    pub has_takeaway: bool,
     pub unplanned: bool,
     pub is_step: bool,
     pub is_next: bool,
@@ -875,6 +878,8 @@ fn view_node(n: Node, c: ViewCounts, today: NaiveDate, now: &str) -> ViewNode {
             .and_then(crate::recur::Rule::from_json)
             .map(|r| r.describe()),
         has_notes: n.has_notes,
+        has_roadmap: n.has_roadmap,
+        has_takeaway: n.has_takeaway,
         has_source: n.has_source,
         unplanned,
         is_step: n.is_step,

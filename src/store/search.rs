@@ -977,6 +977,12 @@ fn result_line(
     if node.has_source {
         flags.push("+source".to_string());
     }
+    if node.has_roadmap {
+        flags.push("+roadmap".to_string());
+    }
+    if node.has_takeaway {
+        flags.push("+takeaway".to_string());
+    }
     if node.tracked_at.is_some() {
         flags.push("tracked".to_string());
     }

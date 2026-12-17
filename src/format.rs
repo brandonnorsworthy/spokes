@@ -147,6 +147,8 @@ pub const LABELS: &[&str] = &[
     "(2/5)",
     "+notes",
     "+source",
+    "+roadmap",
+    "+takeaway",
     "tracked",
     "blocked",
     "unplanned",
@@ -214,6 +216,12 @@ fn detail_flags(node: &Node, today: NaiveDate, parent_due: Option<&str>, out: &m
     if node.has_source {
         out.push("+source".to_string());
     }
+    if node.has_roadmap {
+        out.push("+roadmap".to_string());
+    }
+    if node.has_takeaway {
+        out.push("+takeaway".to_string());
+    }
     if node.tracked_at.is_some() {
         out.push("tracked".to_string());
     }
@@ -280,6 +288,8 @@ mod tests {
             touched_at: "2026-11-01T00:00:00Z".into(),
             has_notes: true,
             has_source: false,
+            has_roadmap: false,
+            has_takeaway: false,
             is_step: false,
             child_total: 6,
             child_done: 2,
