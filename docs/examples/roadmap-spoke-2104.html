@@ -105,11 +105,11 @@ footer code{color:#fff}
 // Everything on this page comes from this one block. Refresh it as the work moves.
 const DATA = {
   asOf: "16 December 2026",
-  headline: "A third of the way: Spokes can store roadmaps, the button is being built",
-  lede: "Spokes now keeps every version of a node's roadmap or takeaway page and tells agents when to make one; 255 automated tests pass. Next, Spokes View gets the button and the sealed-off viewer, then dev is seeded from a copy of production so you can try it.",
+  headline: "Built and working on dev: next, your test, then production",
+  lede: "You are reading this page through the new View roadmap button. Dev runs a fresh copy of production with this page attached; a hostile test page could not reach anything. Releases 0.43.0 and 0.18.0 are going through CI.",
   figs: [
-    ["0", "/ 6", "milestones proven"],
-    ["3", "/ 6", "built, waiting to be proven"],
+    ["2", "/ 6", "milestones proven"],
+    ["2", "/ 6", "built, waiting to be proven"],
     ["2", "", "stops that need you: OK the standard, test on dev", "you"]
   ],
   // state: proven | built | todo
@@ -117,13 +117,13 @@ const DATA = {
     {name: "The standard", short: "Rules agreed", state: "built", who: "you",
      what: "What every roadmap and spike takeaway must show, and how documents are stored and shown.",
      proof: "You OK the standard (docs/documents.md and the spike's takeaway page)."},
-    {name: "Store and read", short: "MCP works", state: "built",
+    {name: "Store and read", short: "MCP works", state: "proven",
      what: "Spokes keeps every version of a node's roadmap or takeaway. Agents attach with update and read with get.",
      proof: "An agent attaches, replaces and reads back a document over MCP; old versions still readable; an oversized one refused."},
     {name: "Agents are told", short: "Hints + switch", state: "built",
      what: "Connect instructions, a guide topic and next-step hints tell agents about documents. A server switch turns the nudges off.",
      proof: "A fresh agent learns both features from the hints alone; with the switch off the nudges are gone."},
-    {name: "The button", short: "View it", state: "todo",
+    {name: "The button", short: "View it", state: "proven",
      what: "Spokes View gets View roadmap / View takeaway buttons and a full-screen viewer that shows age and staleness.",
      proof: "Opened in a real browser at desktop and phone sizes; a hostile test page cannot reach the network or the viewer."},
     {name: "Your test on dev", short: "Dev checked", state: "todo", who: "you",
@@ -133,18 +133,16 @@ const DATA = {
      what: "Spokes 0.43.0 and Spokes View 0.18.0 deployed, this page attached to SPOKE-2104 for real.",
      proof: "The page opens from view.zcog.net on desktop and phone."}
   ],
-  now: "<p>Spokes View: the View roadmap / View takeaway buttons and the full-screen viewer that runs the page sealed off from everything. Building a test copy of Spokes for dev, seeded from today's production data.</p>",
+  now: "<p>Pull requests for Spokes 0.43.0 and Spokes View 0.18.0 are in CI. Once green they merge, the images publish, and dev is started from Arcane for your test.</p>",
   left: [
     ["OK the roadmap standard", true],
-    ["Spokes View: buttons and the sandboxed viewer", false],
-    ["Seed dev from a production copy, test end to end", false],
     ["Release, start on dev through Arcane", false],
     ["Test it on dev", true],
     ["Deploy to production, attach this page there", false],
     ["Docs and wrap-up", false]
   ],
   risks: [
-    "Phone Safari may treat the sandboxed frame differently; tested at phone size before release.",
+    "Phone Safari may treat the sealed-off frame differently; checked at phone size in Chromium, your phone check on dev covers Safari.",
     "Very large pages (near 512 KiB) may be too big for some agents to send in one call.",
     "The hint wording is part of the product: if the nudges feel pushy on dev, they get tuned before production."
   ],
@@ -155,7 +153,11 @@ const DATA = {
     "The standard written, with this page and the spike takeaway as examples",
     "Spokes stores every version; attach with update, read with get; 512 KiB limit",
     "Connect instructions, guide topic and Next: hints, with the on/off switch",
-    "255 automated tests pass, including the new ones over real HTTP"
+    "255 automated tests pass, including the new ones over real HTTP",
+    "Spokes View buttons and the sealed-off viewer; 331 web and 30 server tests pass",
+    "Dev seeded from a fresh production copy; every field count matched after the upgrade",
+    "Checked in a real browser at desktop and phone size: versions, stale badge, hostile page blocked",
+    "Fixed: changes made in the same second as an attach were not counted"
   ],
   sources: "Spokes SPOKE-2104 and its six steps, the spokes and spokes-view repos"
 };
