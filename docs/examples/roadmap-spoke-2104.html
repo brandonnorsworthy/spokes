@@ -104,17 +104,18 @@ footer code{color:#fff}
 <script>
 // Everything on this page comes from this one block. Refresh it as the work moves.
 const DATA = {
-  asOf: "16 December 2026",
-  headline: "Built and working on dev: next, your test, then production",
-  lede: "You are reading this page through the new View roadmap button. Dev runs a fresh copy of production with this page attached; a hostile test page could not reach anything. Releases 0.43.0 and 0.18.0 are going through CI.",
+  asOf: "16 December 2026, late evening",
+  headline: "Your fixes are built and checked: releasing them to dev for your second test",
+  lede: "You tried it on dev and liked the versioning. You asked for the page to live inside the normal layout, for your focus to stay put across views, for icons that show which tasks have a page, live updates and a clearer nudges setting. All of it is built and checked in a real browser on dev's copy of production; this version arrived in the open viewer by itself. Next: release 0.44.0 and 0.19.0, then your second test, phone included.",
   figs: [
-    ["2", "/ 6", "milestones proven"],
-    ["2", "/ 6", "built, waiting to be proven"],
-    ["2", "", "stops that need you: OK the standard, test on dev", "you"]
+    ["3", "/ 7", "milestones proven"],
+    ["2", "/ 7", "built, waiting for your test"],
+    ["1", "", "stop that needs you: the second dev test", "you"]
   ],
+  here: "Dev checked",
   // state: proven | built | todo
   milestones: [
-    {name: "The standard", short: "Rules agreed", state: "built", who: "you",
+    {name: "The standard", short: "Rules agreed", state: "proven", who: "you",
      what: "What every roadmap and spike takeaway must show, and how documents are stored and shown.",
      proof: "You OK the standard (docs/documents.md and the spike's takeaway page)."},
     {name: "Store and read", short: "MCP works", state: "proven",
@@ -126,18 +127,20 @@ const DATA = {
     {name: "The button", short: "View it", state: "proven",
      what: "Spokes View gets View roadmap / View takeaway buttons and a full-screen viewer that shows age and staleness.",
      proof: "Opened in a real browser at desktop and phone sizes; a hostile test page cannot reach the network or the viewer."},
+    {name: "Your fixes", short: "Your fixes", state: "built", who: "you",
+     what: "From your dev test: the page as a view in the normal layout, focus kept across views, icons on tasks with a page, live updates, the nudges setting explained, agents told which children have a page.",
+     proof: "Each fix driven in a real browser at desktop and phone size; then your second test on dev."},
     {name: "Your test on dev", short: "Dev checked", state: "todo", who: "you",
-     what: "Dev Spokes seeded from a copy of production, with this page attached to SPOKE-2104, started from Arcane.",
-     proof: "You open it on dev and say it works."},
+     what: "First test done (16 December): it worked, and your feedback became the fixes above. The second test includes your phone.",
+     proof: "You open it on dev, phone included, and say it works."},
     {name: "In production", short: "Live", state: "todo",
-     what: "Spokes 0.43.0 and Spokes View 0.18.0 deployed, this page attached to SPOKE-2104 for real.",
+     what: "Spokes 0.44.0 and Spokes View 0.19.0 deployed, this page attached to SPOKE-2104 for real.",
      proof: "The page opens from view.zcog.net on desktop and phone."}
   ],
-  now: "<p>Pull requests for Spokes 0.43.0 and Spokes View 0.18.0 are in CI. Once green they merge, the images publish, and dev is started from Arcane for your test.</p>",
+  now: "<p>Releasing Spokes 0.44.0 and Spokes View 0.19.0: pull requests, checks, then dev through Arcane. Everything below was clicked through on dev first: focus kept Kanban to Tree to Backlog to Tracked and back, the logo and Exit clear it, tracked tiles replace it, icons open the right page, and this page updated itself while open.</p>",
   left: [
-    ["OK the roadmap standard", true],
-    ["Release, start on dev through Arcane", false],
-    ["Test it on dev", true],
+    ["Release 0.44.0 and 0.19.0, start on dev through Arcane", false],
+    ["Your second test on dev, with your phone", true],
     ["Deploy to production, attach this page there", false],
     ["Docs and wrap-up", false]
   ],
@@ -157,7 +160,10 @@ const DATA = {
     "Spokes View buttons and the sealed-off viewer; 331 web and 30 server tests pass",
     "Dev seeded from a fresh production copy; every field count matched after the upgrade",
     "Checked in a real browser at desktop and phone size: versions, stale badge, hostile page blocked",
-    "Fixed: changes made in the same second as an attach were not counted"
+    "Fixed: changes made in the same second as an attach were not counted",
+    "Your first dev test (16 December): versioning works; feedback turned into this round",
+    "Agents see +roadmap / +takeaway on children; clearer refusal for non-HTML (Spokes 0.44.0)",
+    "Roadmap and Takeaway as views in the menu, focus kept across views, icons on tree, kanban, backlog and tracked, live updates, nudges explained (Spokes View 0.19.0)"
   ],
   sources: "Spokes SPOKE-2104 and its six steps, the spokes and spokes-view repos"
 };
@@ -171,7 +177,9 @@ $("figs").innerHTML = DATA.figs.map(([n, of, label, cls]) =>
 
 // The journey: stations along a gentle road; "we are here" sits on the first station not proven.
 const ms = DATA.milestones;
-const here = Math.max(0, ms.findIndex(m => m.state !== "proven"));
+// "We are here" is the station named in DATA.here, else the first one not yet proven.
+const named = ms.findIndex(m => m.short === DATA.here);
+const here = named >= 0 ? named : Math.max(0, ms.findIndex(m => m.state !== "proven"));
 const xs = ms.map((_, i) => 80 + i * (940 / (ms.length - 1)));
 const ys = ms.map((_, i) => i % 2 ? 175 : 205);
 let road = `M${xs[0]} ${ys[0]}`;
@@ -198,7 +206,7 @@ ms.forEach((m, i) => {
     : `<circle cx="${x}" cy="${y}" r="17" fill="var(--panel)" stroke="var(--todo)" stroke-width="2.5" stroke-dasharray="5 4"/><text x="${x}" y="${y + 5}" text-anchor="middle" font-size="14" font-weight="700" fill="var(--todo)">${i + 1}</text>`;
   const ty = y + 50;
   svg += dot + `<text x="${x}" y="${ty}" text-anchor="middle" font-size="16" font-weight="700" fill="var(--ink)">${esc(m.short)}</text>`
-    + (m.who === "you" ? `<text x="${x}" y="${ty + 18}" text-anchor="middle" font-size="13" font-weight="700" fill="var(--you)">needs you</text>` : "");
+    + (m.who === "you" && m.state !== "proven" ? `<text x="${x}" y="${ty + 18}" text-anchor="middle" font-size="13" font-weight="700" fill="var(--you)">needs you</text>` : "");
 });
 const hx = xs[here], hy = ys[here];
 svg += `<g transform="translate(${hx} ${hy - 42})"><path d="M0 -30 C-13 -30 -19 -19 -19 -12 C-19 1 0 18 0 18 S19 1 19 -12 C19 -19 13 -30 0 -30Z" fill="var(--you)"/><circle cx="0" cy="-12" r="6" fill="#fff"/>
