@@ -32,6 +32,15 @@ async fn start_cfg(
     allowed_hosts: Option<Vec<String>>,
     allowed_origins: Vec<String>,
 ) -> Server {
+    start_docs(db_path, allowed_hosts, allowed_origins, true).await
+}
+
+async fn start_docs(
+    db_path: &Path,
+    allowed_hosts: Option<Vec<String>>,
+    allowed_origins: Vec<String>,
+    encourage_docs: bool,
+) -> Server {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let config = Config {
@@ -42,6 +51,7 @@ async fn start_cfg(
         tz: chrono_tz::UTC,
         backup: None,
         hints: true,
+        encourage_docs,
     };
     let (stop, stopped) = oneshot::channel::<()>();
     let task = tokio::spawn(async move {
@@ -1993,6 +2003,216 @@ async fn tracked_flag_and_tracked_list_with_progress() {
     let r = m.get("/api/tracked?foo=1", &[]).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
 
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// ---- Documents (SPOKE-2104) ----
+
+fn html_page(body: &str) -> String {
+    format!("<!DOCTYPE html><html><body>{body}</body></html>")
+}
+
+async fn attach(m: &Mcp, id: i64, kind: &str, body: &str, title: Option<&str>) {
+    let mut doc = json!({"kind": kind, "html": html_page(body)});
+    if let Some(t) = title {
+        doc["title"] = json!(t);
+    }
+    m.ok(
+        "update",
+        json!({"id": sid(id), "document": doc, "agent": "doc-agent"}),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn node_detail_lists_documents() {
+    let dir = temp_dir("docs-detail");
+    let path = dir.join("spokes.db");
+    let server = start(&path).await;
+    let m = Mcp::new(server.addr);
+    m.add(None, json!({"title": "Plan", "kind": "area"})).await;
+    let id = id_of(&path, "Plan");
+    let v = m.j(&format!("/api/nodes/{id}")).await;
+    assert_eq!(v["documents"], json!([]));
+
+    attach(&m, id, "takeaway", "t1", None).await;
+    attach(&m, id, "roadmap", "r1", None).await;
+    attach(&m, id, "roadmap", "r2 longer", Some("Roadmap two")).await;
+    let v = m.j(&format!("/api/nodes/{id}")).await;
+    let docs = v["documents"].as_array().unwrap();
+    assert_eq!(docs.len(), 2, "{v}");
+    assert_eq!(docs[0]["kind"], "roadmap");
+    assert_eq!(docs[1]["kind"], "takeaway");
+    let r = &docs[0];
+    assert_eq!(r["version"], 2);
+    assert_eq!(r["versions"], 2);
+    assert_eq!(r["title"], "Roadmap two");
+    assert_eq!(r["bytes"], html_page("r2 longer").len());
+    assert!(r["created_at"].as_str().unwrap().ends_with('Z'), "{r}");
+    assert_eq!(r["agent"], "doc-agent");
+    assert!(r["changes_since"].is_i64(), "{r}");
+    assert_eq!(docs[1]["version"], 1);
+    assert_eq!(docs[1]["versions"], 1);
+    assert_eq!(docs[1]["title"], "Plan");
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn document_versions_endpoint_and_its_errors() {
+    let dir = temp_dir("docs-versions");
+    let path = dir.join("spokes.db");
+    let server = start(&path).await;
+    let m = Mcp::new(server.addr);
+    m.add(None, json!({"title": "Plan", "kind": "area"})).await;
+    m.add(None, json!({"title": "Bare", "kind": "area"})).await;
+    let (id, bare) = (id_of(&path, "Plan"), id_of(&path, "Bare"));
+    attach(&m, id, "roadmap", "one", None).await;
+    attach(&m, id, "roadmap", "two", Some("Second")).await;
+
+    let v = m.j(&format!("/api/nodes/{id}/documents/roadmap")).await;
+    assert_eq!(v["node"], id);
+    assert_eq!(v["kind"], "roadmap");
+    let versions = v["versions"].as_array().unwrap();
+    assert_eq!(versions.len(), 2);
+    assert_eq!(versions[0]["version"], 2);
+    assert_eq!(versions[0]["title"], "Second");
+    assert_eq!(versions[1]["version"], 1);
+    assert_eq!(versions[1]["title"], "Plan");
+    assert!(versions[0]["bytes"].is_i64() && versions[0]["created_at"].is_string());
+    assert!(versions[0].get("html").is_none());
+
+    for (p, want) in [
+        (
+            "/api/nodes/99999/documents/roadmap".to_string(),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            format!("/api/nodes/{bare}/documents/roadmap"),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            format!("/api/nodes/{id}/documents/takeaway"),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            format!("/api/nodes/{id}/documents/slides"),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            format!("/api/nodes/{id}/documents/roadmap?foo=1"),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let r = m.get(&p, &[]).await;
+        assert_eq!(r.status, want, "{p}");
+        assert!(r.json()["error"].is_string(), "{p}");
+    }
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn document_endpoint_serves_a_version_with_etag() {
+    let dir = temp_dir("docs-one");
+    let path = dir.join("spokes.db");
+    let server = start(&path).await;
+    let m = Mcp::new(server.addr);
+    m.add(None, json!({"title": "Plan", "kind": "area"})).await;
+    let id = id_of(&path, "Plan");
+    attach(&m, id, "roadmap", "one", None).await;
+    attach(&m, id, "roadmap", "two", None).await;
+
+    let base = format!("/api/nodes/{id}/documents/roadmap");
+    let latest = m.j(&format!("{base}/latest")).await;
+    assert_eq!(latest["html"], html_page("two"));
+    assert_eq!(latest["document"]["version"], 2);
+    assert_eq!(latest["current_version"], 2);
+    assert_eq!(latest["node"], id);
+    assert_eq!(latest["node_title"], "Plan");
+    assert_eq!(latest["kind"], "roadmap");
+    assert!(latest["changes_since"].is_i64());
+    // The top-level version is the server's; the document's number is under document.
+    assert_eq!(latest["version"], env!("CARGO_PKG_VERSION"));
+    let doc = &latest["document"];
+    assert_eq!(doc["title"], "Plan");
+    assert_eq!(doc["bytes"], html_page("two").len());
+    assert!(doc["created_at"].is_string());
+    assert_eq!(doc["agent"], "doc-agent");
+    for k in ["rev", "time_zone", "today"] {
+        assert!(!latest[k].is_null(), "{k} missing: {latest}");
+    }
+
+    let old = m.j(&format!("{base}/1")).await;
+    assert_eq!(old["html"], html_page("one"));
+    assert_eq!(old["document"]["version"], 1);
+    assert_eq!(old["current_version"], 2);
+    assert_eq!(old["version"], env!("CARGO_PKG_VERSION"));
+
+    for p in ["0", "abc", "-1"] {
+        let r = m.get(&format!("{base}/{p}"), &[]).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{p}");
+        assert!(r.json()["error"].is_string());
+    }
+    assert_eq!(
+        m.get(&format!("{base}/9"), &[]).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        m.get(&format!("{base}/latest?x=1"), &[]).await.status,
+        StatusCode::BAD_REQUEST
+    );
+
+    let r = m.get(&format!("{base}/latest"), &[]).await;
+    let tag = r.etag();
+    let r = m
+        .get(&format!("{base}/latest"), &[("if-none-match", &tag)])
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_MODIFIED);
+    attach(&m, id, "roadmap", "three", None).await;
+    let r = m
+        .get(&format!("{base}/latest"), &[("if-none-match", &tag)])
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_ne!(r.etag(), tag);
+    assert_eq!(r.json()["html"], html_page("three"));
+
+    let r = m
+        .get(
+            &format!("{base}/latest"),
+            &[("origin", "http://view.lan:8080")],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let r = m
+        .get(
+            &format!("/api/nodes/{id}"),
+            &[("origin", "http://view.lan:8080")],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn info_reports_schema_and_document_switch() {
+    let dir = temp_dir("docs-info");
+    let server = start(&dir.join("on.db")).await;
+    let m = Mcp::new(server.addr);
+    let v = m.j("/api/info").await;
+    assert_eq!(v["schema"], 9);
+    assert_eq!(v["encourage_documents"], true);
+    assert_eq!(v["max_document_bytes"], 524_288);
+    let r = m.get("/api/info?x=1", &[]).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    server.shutdown().await;
+
+    let server = start_docs(&dir.join("off.db"), None, Vec::new(), false).await;
+    let v = Mcp::new(server.addr).j("/api/info").await;
+    assert_eq!(v["encourage_documents"], false);
+    assert_eq!(v["schema"], 9);
     server.shutdown().await;
     let _ = std::fs::remove_dir_all(dir);
 }

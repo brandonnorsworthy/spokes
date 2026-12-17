@@ -142,6 +142,28 @@ pub fn set_status(conn: &mut Connection, args: SetStatusArgs, today: NaiveDate) 
             }
         }
     }
+    // A spike just finished with no takeaway page (SPOKE-2109).
+    if target == Status::Done {
+        for node in &changed {
+            if node.work_type != Some(crate::model::WorkType::Spike) {
+                continue;
+            }
+            let Some(now_node) = load(&tx, node.id)? else {
+                continue;
+            };
+            let has_takeaway =
+                super::documents::has(&tx, node.id, super::documents::DocKind::Takeaway)
+                    .map_err(db_err)?;
+            if let Some(line) = hints::document_hint(&hints::DocState {
+                node: &now_node,
+                children: 0,
+                roadmap_behind: None,
+                has_takeaway,
+            }) {
+                lines.push(line);
+            }
+        }
+    }
     // Nodes that waited on what this call closed: freed, or still held by other blockers.
     if target.is_closed() && !changed.is_empty() {
         let closed: Vec<NodeId> = changed.iter().map(|n| n.id).collect();

@@ -36,8 +36,17 @@ pub fn app(config: &Config) -> anyhow::Result<Router> {
     let mcp_db = db.clone();
     let tz = config.tz;
     let hints = config.hints;
+    let encourage = config.encourage_docs;
     let mcp = StreamableHttpService::new(
-        move || Ok(Spokes::new(mcp_db.clone(), router.clone(), tz, hints)),
+        move || {
+            Ok(Spokes::new(
+                mcp_db.clone(),
+                router.clone(),
+                tz,
+                hints,
+                encourage,
+            ))
+        },
         Arc::new(NeverSessionManager::default()),
         mcp_config,
     );

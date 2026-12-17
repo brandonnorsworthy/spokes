@@ -1,6 +1,6 @@
 //! SQLite storage: opening the file, pragmas, schema migrations and the root seed.
 
-mod migrations;
+pub mod migrations;
 pub mod position;
 
 use std::path::Path;
@@ -106,7 +106,7 @@ mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(version, migrations::latest());
-        assert_eq!(migrations::latest(), 8);
+        assert_eq!(migrations::latest(), 9);
         let new_cols: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM pragma_table_info('nodes') WHERE name IN ('work_type', 'refinement', 'tracked_at')",

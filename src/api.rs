@@ -9,6 +9,10 @@
 //!   matches as data, each with its breadcrumb ids, for finding a node in the view.
 //! - `GET /api/tracked`: the nodes the user tracks (set through MCP), newest first, each with
 //!   its breadcrumb and progress over its descendant tasks, for the view's Tracked list.
+//! - `GET /api/nodes/{id}/documents/{kind}`: every version of a node's roadmap or takeaway,
+//!   newest first, without the HTML.
+//! - `GET /api/nodes/{id}/documents/{kind}/{version|latest}`: one version with its HTML.
+//! - `GET /api/info`: the server version, schema version and whether document nudges are on.
 //!
 //! It reads through its own read-only SQLite connection (WAL lets it read while MCP
 //! writes), so it can neither write nor hold the MCP connection's lock. Responses carry
@@ -49,6 +53,8 @@ struct Api {
     tz: chrono_tz::Tz,
     allowed_hosts: Option<Vec<String>>,
     allowed_origins: Vec<String>,
+    /// `SPOKES_ENCOURAGE_DOCS`, reported by `/api/info`.
+    encourage_docs: bool,
     /// Differs on every start, so a tag never survives a restart (or a restore).
     boot: String,
 }
@@ -68,6 +74,7 @@ pub fn router(config: &Config) -> anyhow::Result<Router> {
         tz: config.tz,
         allowed_hosts: config.allowed_hosts.clone(),
         allowed_origins: config.allowed_origins.clone(),
+        encourage_docs: config.encourage_docs,
         boot,
     };
     Ok(Router::new()
@@ -76,10 +83,13 @@ pub fn router(config: &Config) -> anyhow::Result<Router> {
         .route("/history", get(history))
         .route("/search", get(search))
         .route("/tracked", get(tracked))
+        .route("/nodes/{id}/documents/{kind}", get(document_versions))
+        .route("/nodes/{id}/documents/{kind}/{version}", get(document))
+        .route("/info", get(info))
         .fallback(|| async {
             error(
                 StatusCode::NOT_FOUND,
-                "no such endpoint; use /api/tree, /api/nodes/{id}, /api/history, /api/search or /api/tracked",
+                "no such endpoint; use /api/tree, /api/nodes/{id}, /api/nodes/{id}/documents/{kind}[/{version}], /api/history, /api/search, /api/tracked or /api/info",
             )
         })
         .method_not_allowed_fallback(|| async {
@@ -435,6 +445,151 @@ async fn tracked(
             Ok(TrackedBody { meta, nodes })
         },
     )
+    .await)
+}
+
+#[derive(Serialize)]
+struct InfoBody {
+    #[serde(flatten)]
+    meta: Meta,
+    schema: i64,
+    encourage_documents: bool,
+    max_document_bytes: usize,
+}
+
+async fn info(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Result<Response, ApiError> {
+    params(query, &[])?;
+    let encourage = api.encourage_docs;
+    Ok(respond(
+        api,
+        headers,
+        format!("i.{}", u8::from(encourage)),
+        move |_conn, meta, _today, _now| {
+            Ok(InfoBody {
+                meta,
+                schema: crate::db::migrations::latest(),
+                encourage_documents: encourage,
+                max_document_bytes: crate::store::documents::MAX_BYTES,
+            })
+        },
+    )
+    .await)
+}
+
+fn parse_kind(value: &str) -> Result<crate::store::documents::DocKind, ApiError> {
+    crate::store::documents::DocKind::parse(value)
+        .map_err(|_| bad("kind must be roadmap or takeaway"))
+}
+
+#[derive(Serialize)]
+struct VersionsBody {
+    #[serde(flatten)]
+    meta: Meta,
+    node: i64,
+    kind: &'static str,
+    versions: Vec<crate::store::documents::VersionInfo>,
+}
+
+async fn document_versions(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    UrlPath((id, kind)): UrlPath<(String, String)>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Result<Response, ApiError> {
+    params(query, &[])?;
+    let id = parse_id(&id, "id")?;
+    let kind = parse_kind(&kind)?;
+    let tag = format!("dv.{}.{}", id.0, kind.as_str());
+    Ok(respond(api, headers, tag, move |conn, meta, _today, _now| {
+        if load(conn, id)?.is_none() {
+            return Err(ViewError::NotFound(format!("{id} does not exist")));
+        }
+        let versions = crate::store::documents::versions(conn, id, kind)?;
+        if versions.is_empty() {
+            return Err(ViewError::NotFound(format!(
+                "{id} has no {}",
+                kind.as_str()
+            )));
+        }
+        Ok(VersionsBody {
+            meta,
+            node: id.0,
+            kind: kind.as_str(),
+            versions,
+        })
+    })
+    .await)
+}
+
+#[derive(Serialize)]
+struct DocumentBody {
+    #[serde(flatten)]
+    meta: Meta,
+    node: i64,
+    node_title: String,
+    kind: &'static str,
+    /// This version: number, title, size, when and by whom (nested: `version` at the top
+    /// level is the server's version, as on every route).
+    document: crate::store::documents::VersionInfo,
+    /// The newest version's number, so a client can tell an older one.
+    current_version: i64,
+    changes_since: i64,
+    html: String,
+}
+
+async fn document(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    UrlPath((id, kind, version)): UrlPath<(String, String, String)>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Result<Response, ApiError> {
+    params(query, &[])?;
+    let id = parse_id(&id, "id")?;
+    let kind = parse_kind(&kind)?;
+    let version = match version.trim() {
+        "latest" => None,
+        v => Some(
+            v.parse::<i64>()
+                .ok()
+                .filter(|v| *v >= 1)
+                .ok_or_else(|| bad("version must be latest or a whole number from 1"))?,
+        ),
+    };
+    let tag = format!(
+        "d.{}.{}.{}",
+        id.0,
+        kind.as_str(),
+        version.map_or("latest".to_string(), |v| v.to_string())
+    );
+    Ok(respond(api, headers, tag, move |conn, meta, _today, _now| {
+        let Some(node) = load(conn, id)? else {
+            return Err(ViewError::NotFound(format!("{id} does not exist")));
+        };
+        let Some((info, html)) = crate::store::documents::read(conn, id, kind, version)? else {
+            return Err(ViewError::NotFound(match version {
+                Some(v) => format!("{id} has no {} v{v}", kind.as_str()),
+                None => format!("{id} has no {}", kind.as_str()),
+            }));
+        };
+        let current_version = crate::store::documents::versions(conn, id, kind)?
+            .first()
+            .map_or(info.version, |v| v.version);
+        let changes_since = crate::store::documents::changes_since(conn, id, info.event_id)?;
+        Ok(DocumentBody {
+            meta,
+            node: id.0,
+            node_title: node.title,
+            kind: kind.as_str(),
+            document: info,
+            current_version,
+            changes_since,
+            html,
+        })
+    })
     .await)
 }
 

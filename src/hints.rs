@@ -18,6 +18,66 @@ use crate::model::{Kind, Node, NodeId, ROOT_ID, Refinement, Status, id_ranges};
 thread_local! {
     /// Whether [`hint`] makes hints on this thread. On unless [`with_enabled`] says off.
     static ENABLED: Cell<bool> = const { Cell::new(true) };
+    /// Whether [`document_hint`] nudges agents to make documents (`SPOKES_ENCOURAGE_DOCS`).
+    static ENCOURAGE: Cell<bool> = const { Cell::new(true) };
+}
+
+/// Runs `f` with document nudges on or off on this thread, restoring the previous setting
+/// afterwards, like [`with_enabled`].
+pub fn with_encourage<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ENCOURAGE.with(|e| e.set(self.0));
+        }
+    }
+    let _restore = Restore(ENCOURAGE.with(|e| e.replace(on)));
+    f()
+}
+
+/// What a node's documents look like, for [`document_hint`] (SPOKE-2107, SPOKE-2109).
+pub struct DocState<'a> {
+    pub node: &'a Node,
+    /// How many children it has (any status); a task with several is a project.
+    pub children: usize,
+    /// Changes in its subtree since its current roadmap, `None` when it has no roadmap.
+    pub roadmap_behind: Option<i64>,
+    pub has_takeaway: bool,
+}
+
+/// Children that make a task a project worth a roadmap.
+pub const PROJECT_CHILDREN: usize = 3;
+
+/// The document nudge for a node, or `None` when it needs none, hints are off or document
+/// nudges are off (`SPOKES_ENCOURAGE_DOCS=0`). Fires on `get` and when a spike closes.
+pub fn document_hint(d: &DocState<'_>) -> Option<String> {
+    if !ENABLED.with(Cell::get) || !ENCOURAGE.with(Cell::get) {
+        return None;
+    }
+    let n = d.node;
+    if n.work_type == Some(crate::model::WorkType::Spike) {
+        return (n.status == Status::Done && !d.has_takeaway).then(|| {
+            format!(
+                "{PREFIX}{} is a finished spike with no takeaway page. Attach one: update document {{kind: \"takeaway\", html}} (guide topic: \"documents\" has the standard).",
+                n.id
+            )
+        });
+    }
+    if n.status.is_closed() || n.id == ROOT_ID {
+        return None;
+    }
+    let roadmap_worthy = n.work_type == Some(crate::model::WorkType::Epic)
+        || d.children >= PROJECT_CHILDREN && (n.kind == Kind::Task || n.parent_id != Some(ROOT_ID));
+    match d.roadmap_behind {
+        None if roadmap_worthy => Some(format!(
+            "{PREFIX}{} has no roadmap page. If you are planning or moving this work, make one and attach it: update document {{kind: \"roadmap\", html}} (guide topic: \"documents\" has the standard).",
+            n.id
+        )),
+        Some(behind) if behind >= crate::store::documents::STALE_CHANGES => Some(format!(
+            "{PREFIX}its roadmap page is {behind} changes behind. Refresh it (update document, kind \"roadmap\") when you prove a milestone or change the plan."
+        )),
+        _ => None,
+    }
 }
 
 /// Runs `f` with hints on or off on this thread, and restores the previous setting
@@ -937,5 +997,119 @@ mod tests {
         });
         let _ = std::panic::catch_unwind(|| with_enabled(false, || panic!("mid-call")));
         assert!(hint(&action).is_some());
+    }
+
+    fn state<'a>(
+        node: &'a Node,
+        children: usize,
+        behind: Option<i64>,
+        takeaway: bool,
+    ) -> DocState<'a> {
+        DocState {
+            node,
+            children,
+            roadmap_behind: behind,
+            has_takeaway: takeaway,
+        }
+    }
+
+    #[test]
+    fn document_hint_matrix() {
+        let spike = |status| Node {
+            work_type: Some(crate::model::WorkType::Spike),
+            status,
+            ..node(5, "Spike")
+        };
+        let epic = Node {
+            work_type: Some(crate::model::WorkType::Epic),
+            ..node(6, "Epic")
+        };
+        let task = node(7, "Task");
+        let closed = Node {
+            status: Status::Done,
+            ..node(8, "Closed")
+        };
+        let root = Node {
+            id: ROOT_ID,
+            parent_id: None,
+            kind: Kind::Area,
+            ..node(1, "To do")
+        };
+        let top_area = Node {
+            kind: Kind::Area,
+            ..node(9, "Home")
+        };
+        let nested_area = Node {
+            kind: Kind::Area,
+            parent_id: Some(NodeId(9)),
+            ..node(10, "Sub")
+        };
+        let spike_done = spike(Status::Done);
+        let spike_open = spike(Status::Open);
+        let many = PROJECT_CHILDREN;
+        // (state, expected substring of the nudge, None for no nudge)
+        let cases: Vec<(DocState<'_>, Option<&str>)> = vec![
+            (
+                state(&spike_done, 0, None, false),
+                Some("finished spike with no takeaway page"),
+            ),
+            (state(&spike_open, 0, None, false), None),
+            (state(&spike_done, 0, None, true), None),
+            (state(&epic, 0, None, false), Some("has no roadmap page")),
+            (state(&task, many, None, false), Some("has no roadmap page")),
+            (state(&task, many - 1, None, false), None),
+            (state(&closed, many, None, false), None),
+            (state(&root, 10, None, false), None),
+            (state(&top_area, 10, None, false), None),
+            (
+                state(&nested_area, many, None, false),
+                Some("has no roadmap page"),
+            ),
+            (
+                state(
+                    &epic,
+                    0,
+                    Some(crate::store::documents::STALE_CHANGES),
+                    false,
+                ),
+                Some("changes behind"),
+            ),
+            (
+                state(
+                    &epic,
+                    0,
+                    Some(crate::store::documents::STALE_CHANGES - 1),
+                    false,
+                ),
+                None,
+            ),
+            (state(&epic, 0, Some(0), false), None),
+        ];
+        for (i, (st, want)) in cases.iter().enumerate() {
+            let got = document_hint(st);
+            match want {
+                Some(w) => {
+                    let line = got.unwrap_or_else(|| panic!("case {i}: no hint"));
+                    assert!(
+                        line.starts_with(PREFIX) && line.contains(w),
+                        "case {i}: {line}"
+                    );
+                    assert_eq!(line.lines().count(), 1, "case {i}");
+                    assert_eq!(
+                        with_encourage(false, || document_hint(st)),
+                        None,
+                        "case {i}"
+                    );
+                    assert_eq!(with_enabled(false, || document_hint(st)), None, "case {i}");
+                    // Settings nest and restore.
+                    assert!(
+                        with_encourage(false, || with_encourage(true, || document_hint(st)))
+                            .is_some()
+                    );
+                    assert!(document_hint(st).is_some(), "case {i} setting not restored");
+                }
+                None => assert_eq!(got, None, "case {i}"),
+            }
+        }
     }
 }

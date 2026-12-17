@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Roadmap pages in Spokes: roadmap</title>
+<meta name="claude:search" content="A progress roadmap for adding roadmap and takeaway pages to a to-do tracker. A route diagram of six milestones with a we-are-here marker, how each milestone is proven, what is in flight, what is left and the open risks. Like a project status board or journey map.">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#f6f4ef,#14120f);--panel:light-dark(#fffdf8,#1f1c17);--ink:light-dark(#1d1a14,#f1ece2);--soft:light-dark(#5f584b,#b9b0a0);
+--line:light-dark(#ddd5c6,#3a342b);--track:light-dark(#ebe5d9,#2b2720);--band:light-dark(#22303c,#0d151c);
+--ok:light-dark(#1f7a4d,#4cc98a);--half:light-dark(#b36b00,#f2a93b);--todo:light-dark(#8a8173,#8f8676);--you:light-dark(#c2185b,#ff6f9f)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
+h1,h2,h3{line-height:1.12;margin:0}
+h1{font-size:clamp(28px,4.6vw,46px);max-width:24ch}
+h2{font-size:clamp(22px,3vw,30px);margin-bottom:8px}
+h3{font-size:18px;margin-bottom:4px}
+p{margin:0 0 12px;max-width:70ch}
+.band{padding:clamp(24px,4vw,52px) max(5vw,16px)}
+.wrap{max-width:1180px;margin:0 auto}
+.top{background:var(--band);color:#f4f1ea}
+.top p{color:#c8d3dc}
+.kicker{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:#9fb4c4;margin-bottom:10px}
+.lede{font-size:18px;margin-top:12px}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:14px;margin-top:24px}
+.fig{border-top:2px solid #4b6274;padding-top:8px}
+.fig b{display:block;font-size:clamp(32px,4.4vw,44px);line-height:1;font-weight:800;color:#fff}
+.fig b small{font-size:.5em;color:#9fb4c4;font-weight:600}
+.fig span{font-size:14px;color:#c8d3dc}
+.fig.you b{color:#ff8fb4}
+.map{background:var(--panel);color:var(--ink);border-radius:14px;padding:clamp(10px,2vw,20px);margin-top:24px}
+.dia{overflow-x:auto}
+.dia svg{display:block;width:100%;min-width:760px;height:auto}
+figcaption{color:var(--soft);font-size:14px;margin-top:8px}
+.key{display:flex;flex-wrap:wrap;gap:16px;font-size:14px;color:var(--soft);margin-top:8px}
+.key i{display:inline-block;width:14px;height:14px;border-radius:50%;vertical-align:-2px;margin-right:6px}
+.ms{display:grid;gap:12px;margin-top:14px}
+.m{display:grid;grid-template-columns:44px minmax(0,1fr) auto;gap:14px;align-items:start;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.m .n{width:36px;height:36px;border-radius:50%;display:grid;place-items:center;font-weight:800}
+.m.proven .n{background:var(--ok);color:#fff}
+.m.built .n{border:3px solid var(--half);color:var(--half)}
+.m.todo .n{border:2px dashed var(--todo);color:var(--todo)}
+.m p{margin:4px 0 0;color:var(--soft);font-size:15px}
+.m .proof{font-size:14px;margin-top:6px}
+.m .proof b{color:var(--ink)}
+.chip{font-size:13px;font-weight:700;border-radius:6px;padding:3px 9px;white-space:nowrap}
+.chip.proven{background:light-dark(#dff3e8,#123825);color:var(--ok)}
+.chip.built{background:light-dark(#fbefd9,#3a2a10);color:var(--half)}
+.chip.todo{background:var(--track);color:var(--soft)}
+.chip.you{background:light-dark(#fde4ee,#3d1324);color:var(--you)}
+.grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));margin-top:14px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
+.card ul,.card ol{margin:0;padding-left:20px}.card li{margin-bottom:6px}
+.now{border-left:4px solid var(--half)}
+.left li.you{color:var(--you);font-weight:600}
+.left li.you::after{content:" (needs you)";font-weight:400}
+.bar{display:flex;gap:3px;height:18px;margin:10px 0 4px}
+.bar s{flex:1;border-radius:4px;background:var(--track);text-decoration:none}
+.bar s.d{background:var(--ok)}
+.bar s.p{background:repeating-linear-gradient(135deg,var(--half) 0 5px,transparent 5px 9px);border:2px solid var(--half)}
+.note{font-size:14px;color:var(--soft)}
+footer{background:var(--band);color:#c8d3dc;font-size:14px}
+footer code{color:#fff}
+@media(max-width:640px){.m{grid-template-columns:40px minmax(0,1fr)}.m .chip{grid-column:2;justify-self:start}}
+</style>
+</head>
+<body>
+<header class="band top"><div class="wrap">
+<div class="kicker">Spokes · roadmap · SPOKE-2104</div>
+<h1 id="headline"></h1>
+<p class="lede" id="lede"></p>
+<div class="figs" id="figs"></div>
+<figure class="map" id="journey" style="margin-left:0;margin-right:0">
+<div class="dia"><svg id="road" viewBox="0 0 1100 300" role="img" aria-labelledby="road-t"><title id="road-t">The feature as a route of six stations from agreeing the standard to running in production.</title></svg></div>
+<div class="key"><span><i style="background:var(--ok)"></i>proven (done and tested)</span><span><i style="border:3px solid var(--half)"></i>built, not proven</span><span><i style="border:2px dashed var(--todo)"></i>not started</span><span><i style="background:var(--you)"></i>we are here</span></div>
+<figcaption>The road from idea to production. On a phone, scroll the picture sideways.</figcaption>
+</figure>
+</div></header>
+
+<section class="band"><div class="wrap">
+<h2>Milestones, and how each is proven</h2>
+<p class="note">A milestone counts as done only when its proof has actually happened.</p>
+<div class="ms" id="ms"></div>
+</div></section>
+
+<section class="band" style="background:var(--panel)"><div class="wrap">
+<div class="grid">
+<div class="card now"><h3>In flight now</h3><div id="now"></div></div>
+<div class="card"><h3>What's left, in order</h3><ol class="left" id="left"></ol></div>
+</div>
+</div></section>
+
+<section class="band"><div class="wrap">
+<div class="grid">
+<div class="card"><h3>Risks and open questions</h3><ul id="risks"></ul></div>
+<div class="card"><h3>Already done</h3><ul id="done"></ul></div>
+</div>
+</div></section>
+
+<footer class="band"><div class="wrap" id="foot"></div></footer>
+
+<script>
+// Everything on this page comes from this one block. Refresh it as the work moves.
+const DATA = {
+  asOf: "16 December 2026",
+  headline: "A third of the way: Spokes can store roadmaps, the button is being built",
+  lede: "Spokes now keeps every version of a node's roadmap or takeaway page and tells agents when to make one; 255 automated tests pass. Next, Spokes View gets the button and the sealed-off viewer, then dev is seeded from a copy of production so you can try it.",
+  figs: [
+    ["0", "/ 6", "milestones proven"],
+    ["3", "/ 6", "built, waiting to be proven"],
+    ["2", "", "stops that need you: OK the standard, test on dev", "you"]
+  ],
+  // state: proven | built | todo
+  milestones: [
+    {name: "The standard", short: "Rules agreed", state: "built", who: "you",
+     what: "What every roadmap and spike takeaway must show, and how documents are stored and shown.",
+     proof: "You OK the standard (docs/documents.md and the spike's takeaway page)."},
+    {name: "Store and read", short: "MCP works", state: "built",
+     what: "Spokes keeps every version of a node's roadmap or takeaway. Agents attach with update and read with get.",
+     proof: "An agent attaches, replaces and reads back a document over MCP; old versions still readable; an oversized one refused."},
+    {name: "Agents are told", short: "Hints + switch", state: "built",
+     what: "Connect instructions, a guide topic and next-step hints tell agents about documents. A server switch turns the nudges off.",
+     proof: "A fresh agent learns both features from the hints alone; with the switch off the nudges are gone."},
+    {name: "The button", short: "View it", state: "todo",
+     what: "Spokes View gets View roadmap / View takeaway buttons and a full-screen viewer that shows age and staleness.",
+     proof: "Opened in a real browser at desktop and phone sizes; a hostile test page cannot reach the network or the viewer."},
+    {name: "Your test on dev", short: "Dev checked", state: "todo", who: "you",
+     what: "Dev Spokes seeded from a copy of production, with this page attached to SPOKE-2104, started from Arcane.",
+     proof: "You open it on dev and say it works."},
+    {name: "In production", short: "Live", state: "todo",
+     what: "Spokes 0.43.0 and Spokes View 0.18.0 deployed, this page attached to SPOKE-2104 for real.",
+     proof: "The page opens from view.zcog.net on desktop and phone."}
+  ],
+  now: "<p>Spokes View: the View roadmap / View takeaway buttons and the full-screen viewer that runs the page sealed off from everything. Building a test copy of Spokes for dev, seeded from today's production data.</p>",
+  left: [
+    ["OK the roadmap standard", true],
+    ["Spokes View: buttons and the sandboxed viewer", false],
+    ["Seed dev from a production copy, test end to end", false],
+    ["Release, start on dev through Arcane", false],
+    ["Test it on dev", true],
+    ["Deploy to production, attach this page there", false],
+    ["Docs and wrap-up", false]
+  ],
+  risks: [
+    "Phone Safari may treat the sandboxed frame differently; tested at phone size before release.",
+    "Very large pages (near 512 KiB) may be too big for some agents to send in one call.",
+    "The hint wording is part of the product: if the nudges feel pushy on dev, they get tuned before production."
+  ],
+  done: [
+    "Plan and playback agreed (16 December)",
+    "Your four choices: fold into update/get, switch as a server setting, seed dev from production, scripts in a locked sandbox",
+    "SPOKE-2104 tracked",
+    "The standard written, with this page and the spike takeaway as examples",
+    "Spokes stores every version; attach with update, read with get; 512 KiB limit",
+    "Connect instructions, guide topic and Next: hints, with the on/off switch",
+    "255 automated tests pass, including the new ones over real HTTP"
+  ],
+  sources: "Spokes SPOKE-2104 and its six steps, the spokes and spokes-view repos"
+};
+
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const $ = id => document.getElementById(id);
+$("headline").textContent = DATA.headline;
+$("lede").textContent = DATA.lede;
+$("figs").innerHTML = DATA.figs.map(([n, of, label, cls]) =>
+  `<div class="fig ${cls || ""}"><b>${esc(n)}<small> ${esc(of)}</small></b><span>${esc(label)}</span></div>`).join("");
+
+// The journey: stations along a gentle road; "we are here" sits on the first station not proven.
+const ms = DATA.milestones;
+const here = Math.max(0, ms.findIndex(m => m.state !== "proven"));
+const xs = ms.map((_, i) => 80 + i * (940 / (ms.length - 1)));
+const ys = ms.map((_, i) => i % 2 ? 175 : 205);
+let road = `M${xs[0]} ${ys[0]}`;
+for (let i = 1; i < xs.length; i++) {
+  const mx = (xs[i - 1] + xs[i]) / 2;
+  road += ` C${mx} ${ys[i - 1]} ${mx} ${ys[i]} ${xs[i]} ${ys[i]}`;
+}
+let svg = `<rect x="0" y="0" width="1100" height="300" rx="12" fill="var(--track)" opacity=".55"/>
+<path d="${road}" fill="none" stroke="var(--line)" stroke-width="26" stroke-linecap="round"/>
+<path d="${road}" fill="none" stroke="var(--panel)" stroke-width="2" stroke-dasharray="9 11"/>`;
+// Proven stretch of road in green, up to the last proven station.
+const lastProven = ms.map(m => m.state).lastIndexOf("proven");
+if (lastProven > 0) {
+  let p = `M${xs[0]} ${ys[0]}`;
+  for (let i = 1; i <= lastProven; i++) { const mx = (xs[i - 1] + xs[i]) / 2; p += ` C${mx} ${ys[i - 1]} ${mx} ${ys[i]} ${xs[i]} ${ys[i]}`; }
+  svg += `<path d="${p}" fill="none" stroke="var(--ok)" stroke-width="9" stroke-linecap="round"/>`;
+}
+ms.forEach((m, i) => {
+  const x = xs[i], y = ys[i];
+  const dot = m.state === "proven"
+    ? `<circle cx="${x}" cy="${y}" r="18" fill="var(--ok)"/><path d="M${x - 8} ${y} l5 6 l10 -12" stroke="#fff" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`
+    : m.state === "built"
+    ? `<circle cx="${x}" cy="${y}" r="18" fill="var(--panel)" stroke="var(--half)" stroke-width="4"/><path d="M${x} ${y - 14} A14 14 0 0 1 ${x} ${y + 14}Z" fill="var(--half)"/>`
+    : `<circle cx="${x}" cy="${y}" r="17" fill="var(--panel)" stroke="var(--todo)" stroke-width="2.5" stroke-dasharray="5 4"/><text x="${x}" y="${y + 5}" text-anchor="middle" font-size="14" font-weight="700" fill="var(--todo)">${i + 1}</text>`;
+  const ty = y + 50;
+  svg += dot + `<text x="${x}" y="${ty}" text-anchor="middle" font-size="16" font-weight="700" fill="var(--ink)">${esc(m.short)}</text>`
+    + (m.who === "you" ? `<text x="${x}" y="${ty + 18}" text-anchor="middle" font-size="13" font-weight="700" fill="var(--you)">needs you</text>` : "");
+});
+const hx = xs[here], hy = ys[here];
+svg += `<g transform="translate(${hx} ${hy - 42})"><path d="M0 -30 C-13 -30 -19 -19 -19 -12 C-19 1 0 18 0 18 S19 1 19 -12 C19 -19 13 -30 0 -30Z" fill="var(--you)"/><circle cx="0" cy="-12" r="6" fill="#fff"/>
+<text x="0" y="-40" text-anchor="middle" font-size="14" font-weight="700" fill="var(--you)">we are here</text></g>
+<g transform="translate(1040 70)"><rect x="0" y="0" width="5" height="120" fill="var(--ink)"/><path d="M5 4 H50 L40 20 L50 36 H5Z" fill="var(--ok)"/></g>`;
+$("road").insertAdjacentHTML("beforeend", svg);
+
+const label = {proven: "proven", built: "built, not proven", todo: "not started"};
+$("ms").innerHTML = ms.map((m, i) => `<div class="m ${m.state}"><span class="n">${m.state === "proven" ? "✓" : i + 1}</span>
+<div><strong>${esc(m.name)}</strong><p>${esc(m.what)}</p><div class="proof"><b>Proof:</b> ${esc(m.proof)}</div>
+<div class="bar" aria-hidden="true"><s class="${m.state === "proven" ? "d" : m.state === "built" ? "p" : ""}"></s></div></div>
+<span class="chip ${m.who === "you" && m.state !== "proven" ? "you" : m.state}">${m.who === "you" && m.state !== "proven" ? "needs you" : label[m.state]}</span></div>`).join("");
+$("now").innerHTML = DATA.now;
+$("left").innerHTML = DATA.left.map(([t, you]) => `<li class="${you ? "you" : ""}">${esc(t)}</li>`).join("");
+$("risks").innerHTML = DATA.risks.map(r => `<li>${esc(r)}</li>`).join("");
+$("done").innerHTML = DATA.done.map(r => `<li>${esc(r)}</li>`).join("");
+$("foot").innerHTML = `Snapshot of ${esc(DATA.asOf)}, for <code>SPOKE-2104</code>. From: ${esc(DATA.sources)}. A roadmap page shows what was true when it was written; Spokes View tells you how much has changed since.`;
+</script>
+</body>
+</html>

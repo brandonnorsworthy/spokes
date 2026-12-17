@@ -5,6 +5,7 @@
 
 mod add;
 mod claims;
+pub mod documents;
 mod dupes;
 mod focus;
 pub(crate) mod fts;
