@@ -42,6 +42,22 @@ An ordered parent's children are steps: only the first unfinished one is actiona
 - Leftover work (dead claims, finished parents left open): search with only state, claimed_by or untouched_days; next does not show all of it.
 - Ask rather than guess: if you need the user, call ask with the exact question and stop work on that task. When the user replies, record it with answer.";
 
+/// The documents line when nudges are on (`SPOKES_ENCOURAGE_DOCS`, the default).
+pub const DOCS_ENCOURAGED: &str = "- Epics, projects and areas can carry a roadmap page, and a finished spike a takeaway page: one self-contained HTML file attached with update document (a new version each time; older ones are kept), opened by the user in spokes-view. Make a roadmap when you plan an epic or project, refresh it when a milestone is proven, and attach a takeaway when you close a spike. Read guide topic: \"documents\" first: it has the standard a page must meet.";
+
+/// The documents line when nudges are off: the feature is named, not pushed.
+pub const DOCS_ON_REQUEST: &str = "- A node can carry HTML pages (a roadmap, a spike takeaway): update document attaches one, get document reads it, guide topic: \"documents\" has the standard. Make one only when the user asks.";
+
+/// The instructions a client gets on connect.
+pub fn instructions(encourage_docs: bool) -> String {
+    let docs = if encourage_docs {
+        DOCS_ENCOURAGED
+    } else {
+        DOCS_ON_REQUEST
+    };
+    format!("{INSTRUCTIONS}\n{docs}")
+}
+
 /// One MCP server instance. Built per request (the transport is stateless), so it only
 /// holds the shared database handle and a clone of the prebuilt tool router.
 #[derive(Clone)]
@@ -52,6 +68,8 @@ pub struct Spokes {
     tz: chrono_tz::Tz,
     /// `SPOKES_HINTS`: when false, no reply gets a "Next: " hint line.
     hints: bool,
+    /// `SPOKES_ENCOURAGE_DOCS`: when false, nothing nudges agents to make documents.
+    encourage_docs: bool,
 }
 
 #[tool_router]
@@ -61,12 +79,19 @@ impl Spokes {
         Self::tool_router()
     }
 
-    pub fn new(db: Db, tool_router: ToolRouter<Self>, tz: chrono_tz::Tz, hints: bool) -> Self {
+    pub fn new(
+        db: Db,
+        tool_router: ToolRouter<Self>,
+        tz: chrono_tz::Tz,
+        hints: bool,
+        encourage_docs: bool,
+    ) -> Self {
         Self {
             db,
             tool_router,
             tz,
             hints,
+            encourage_docs,
         }
     }
 
@@ -77,10 +102,13 @@ impl Spokes {
     {
         let db = self.db.clone();
         let hints = self.hints;
+        let encourage = self.encourage_docs;
         tokio::task::spawn_blocking(move || {
             // A panic mid-call rolls its transaction back, so a poisoned lock is safe to reuse.
             let mut conn = db.lock().unwrap_or_else(|p| p.into_inner());
-            crate::hints::with_enabled(hints, || op(&mut conn))
+            crate::hints::with_enabled(hints, || {
+                crate::hints::with_encourage(encourage, || op(&mut conn))
+            })
         })
         .await
         .unwrap_or_else(|e| {
@@ -90,10 +118,10 @@ impl Spokes {
     }
 
     #[tool(
-        description = "Explains every field and state in one page: status, refinement, type, ordered steps, how to work a task. Call it once if unsure what a state means; it changes nothing."
+        description = "Explains every field and state in one page: status, refinement, type, ordered steps, how to work a task. Call it once if unsure what a state means; it changes nothing. topic: \"documents\" gives the standard for roadmap and spike takeaway pages instead."
     )]
-    async fn guide(&self, Parameters(_args): Parameters<GuideArgs>) -> ToolResult {
-        Ok(crate::guide::GUIDE.to_string())
+    async fn guide(&self, Parameters(args): Parameters<GuideArgs>) -> ToolResult {
+        crate::guide::topic(args.topic.as_deref()).map(str::to_string)
     }
 
     #[tool(
@@ -129,7 +157,7 @@ impl Spokes {
     }
 
     #[tool(
-        description = "Show one node, its path (last 3 ancestors with ids, long titles cut; full_paths for all, uncut), who created, claimed and finished it and when, who holds it, and an outline of its children (depth levels, default 1). Ordered steps are numbered and the actionable one is marked <- next. Notes only with notes: true; recent history with history: true. A long outline ends with the offset for the next page."
+        description = "Show one node, its path (last 3 ancestors with ids, long titles cut; full_paths for all, uncut), who created, claimed and finished it and when, who holds it, and an outline of its children (depth levels, default 1). Ordered steps are numbered and the actionable one is marked <- next. Notes only with notes: true; recent history with history: true. A long outline ends with the offset for the next page. Lists the node's documents (roadmap, takeaway); document: \"roadmap\" returns that page's HTML instead (document_version for an older one)."
     )]
     async fn get(&self, Parameters(args): Parameters<GetArgs>) -> ToolResult {
         let tz = self.tz;
@@ -144,7 +172,7 @@ impl Spokes {
     }
 
     #[tool(
-        description = "Change a node's fields (title, kind, ordered, priority, type, refinement, tracked, due, defer_until, aliases), replace its notes, append to them with notes_append (the server stamps each appended paragraph with the date, time and your agent label, so do not type dates yourself), or append the user's words with source_append (the source itself is never replaced). Links: blocked_by, blocks and related take node ids (a blocked task is skipped by next and cannot be marked done until its blockers are); unlink removes every link to each id. The reply lists each change as old -> new. Priority: 1 urgent, 2 high, 3 normal, 4 low, or the word; 0 clears it."
+        description = "Change a node's fields (title, kind, ordered, priority, type, refinement, tracked, due, defer_until, aliases), replace its notes, append to them with notes_append (the server stamps each appended paragraph with the date, time and your agent label, so do not type dates yourself), or append the user's words with source_append (the source itself is never replaced). Links: blocked_by, blocks and related take node ids (a blocked task is skipped by next and cannot be marked done until its blockers are); unlink removes every link to each id. document {kind: \"roadmap\" or \"takeaway\", html, title} attaches a self-contained HTML page (guide topic: \"documents\" has the standard); attaching again adds a version and keeps the old ones. The reply lists each change as old -> new. Priority: 1 urgent, 2 high, 3 normal, 4 low, or the word; 0 clears it."
     )]
     async fn update(&self, Parameters(args): Parameters<UpdateArgs>) -> ToolResult {
         let tz = self.tz;
@@ -205,7 +233,7 @@ impl ServerHandler for Spokes {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("spokes", env!("CARGO_PKG_VERSION")))
-            .with_instructions(INSTRUCTIONS)
+            .with_instructions(instructions(self.encourage_docs))
     }
 }
 
@@ -219,7 +247,23 @@ mod tests {
         assert!(INSTRUCTIONS.contains("update blocked_by"));
         assert!(INSTRUCTIONS.contains("related"));
         // Sent on every connect: keep it short.
-        assert!(INSTRUCTIONS.lines().count() <= 20, "instructions grew");
+        for on in [true, false] {
+            assert!(instructions(on).lines().count() <= 20, "instructions grew");
+        }
+    }
+
+    #[test]
+    fn the_switch_changes_only_the_documents_line() {
+        let on = instructions(true);
+        let off = instructions(false);
+        assert!(on.starts_with(INSTRUCTIONS) && off.starts_with(INSTRUCTIONS));
+        assert!(on.contains("Make a roadmap when you plan"));
+        assert!(on.contains("attach a takeaway when you close a spike"));
+        assert!(!off.contains("Make a roadmap when"));
+        assert!(off.contains("Make one only when the user asks"));
+        for text in [&on, &off] {
+            assert!(text.contains("update document") && text.contains("topic: \"documents\""));
+        }
     }
 
     #[test]

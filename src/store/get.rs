@@ -40,6 +40,15 @@ pub fn get(conn: &Connection, args: GetArgs, tz: Tz) -> ToolResult {
         None => 0,
     };
     let node = require(conn, id)?;
+    if let Some(kind) = &args.document {
+        return read_document(conn, &node, kind, args.document_version.as_ref(), tz);
+    }
+    if args.document_version.is_some() {
+        return Err(
+            "document_version goes with document: pass document: \"roadmap\" or \"takeaway\" too."
+                .to_string(),
+        );
+    }
 
     let above = ancestors(conn, id)?;
     let above_due = above
@@ -58,6 +67,33 @@ pub fn get(conn: &Connection, args: GetArgs, tz: Tz) -> ToolResult {
         out.push(line);
     }
     out.extend(super::links::get_lines(conn, id)?);
+    let docs = super::documents::summaries(conn, id).map_err(db_err)?;
+    if !docs.is_empty() {
+        let list: Vec<String> = docs
+            .iter()
+            .map(|d| {
+                format!(
+                    "{} v{}{} ({}, {}, {} change{} since)",
+                    d.kind,
+                    d.current.version,
+                    if d.versions > 1 {
+                        format!(" of {}", d.versions)
+                    } else {
+                        String::new()
+                    },
+                    local_date(&d.current.created_at, tz),
+                    super::documents::size(d.current.bytes),
+                    d.changes_since,
+                    if d.changes_since == 1 { "" } else { "s" }
+                )
+            })
+            .collect();
+        out.push(format!(
+            "Documents: {}. Read one with get document: \"{}\".",
+            list.join(", "),
+            docs[0].kind
+        ));
+    }
     if let Some(line) = claim_line(&node, tz) {
         out.push(line);
     }
@@ -148,7 +184,86 @@ pub fn get(conn: &Connection, args: GetArgs, tz: Tz) -> ToolResult {
     if let Some(line) = crate::hints::hint(&action) {
         out.push(line);
     }
+    let doc_state = crate::hints::DocState {
+        node: &node,
+        children: tree.get(&node.id).map_or(0, Vec::len),
+        roadmap_behind: docs
+            .iter()
+            .find(|d| d.kind == "roadmap")
+            .map(|d| d.changes_since),
+        has_takeaway: docs.iter().any(|d| d.kind == "takeaway"),
+    };
+    if offset == 0
+        && let Some(line) = crate::hints::document_hint(&doc_state)
+    {
+        out.push(line);
+    }
     Ok(out.join("\n"))
+}
+
+/// `get` with `document`: a header line, then the page's HTML.
+fn read_document(
+    conn: &Connection,
+    node: &Node,
+    kind: &str,
+    version: Option<&crate::model::NumArg>,
+    tz: Tz,
+) -> ToolResult {
+    use super::documents::{self, DocKind};
+    let kind = DocKind::parse(kind)?;
+    let version = match version {
+        Some(v) => {
+            let v = v.parse("document_version")?;
+            if v < 1 {
+                return Err("document_version starts at 1.".to_string());
+            }
+            Some(v)
+        }
+        None => None,
+    };
+    let all = documents::versions(conn, node.id, kind).map_err(db_err)?;
+    let Some((info, html)) = documents::read(conn, node.id, kind, version).map_err(db_err)? else {
+        return Err(match (all.first(), version) {
+            (None, _) => format!(
+                "{} {} has no {} yet. Attach one with update document {{kind: \"{}\", html}}.",
+                node.id,
+                node.title,
+                kind.as_str(),
+                kind.as_str()
+            ),
+            (Some(latest), Some(v)) => format!(
+                "{} has no {} v{v}; versions 1 to {} exist.",
+                node.id,
+                kind.as_str(),
+                latest.version
+            ),
+            (Some(_), None) => "document not found.".to_string(),
+        });
+    };
+    let changes = documents::changes_since(conn, node.id, info.event_id).map_err(db_err)?;
+    let current = all.first().map_or(info.version, |l| l.version);
+    Ok(format!(
+        "{} {} {} v{} of {}{}: \"{}\" ({}, {}{}, {} change{} since)\n{}",
+        node.id,
+        node.title,
+        kind.as_str(),
+        info.version,
+        current,
+        if info.version == current {
+            ", current"
+        } else {
+            ", older"
+        },
+        info.title,
+        local_minute(&info.created_at, tz),
+        documents::size(info.bytes),
+        info.agent
+            .as_deref()
+            .map_or(String::new(), |a| format!(" by {a}")),
+        changes,
+        if changes == 1 { "" } else { "s" },
+        html
+    ))
 }
 
 /// The day of a stored UTC instant in the user's time zone, `2026-11-27`.
@@ -475,6 +590,8 @@ mod tests {
             history: None,
             full_paths: None,
             offset: None,
+            document: None,
+            document_version: None,
         }
     }
 
@@ -576,6 +693,8 @@ mod tests {
                     history: None,
                     full_paths: None,
                     offset: None,
+                    document: None,
+                    document_version: None,
                 },
                 chrono_tz::UTC,
             )

@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Spike takeaway: the roadmap standard and the document model</title>
+<meta name="claude:search" content="A research takeaway page that settles how roadmap pages are stored and shown in a to-do tracker. The answer first, a flow diagram from agent to sandboxed viewer, the options weighed and the eight-part roadmap standard. Like a design decision record.">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#f4f6f8,#101418);--panel:light-dark(#fff,#1a2026);--ink:light-dark(#16202a,#e9eef3);--soft:light-dark(#566472,#a8b5c2);
+--line:light-dark(#d6dee6,#2e3943);--acc:light-dark(#0f6cbd,#5fb0ff);--ok:light-dark(#1f7a4d,#4cc98a);--no:light-dark(#a33a3a,#ff8a8a);--track:light-dark(#e8edf2,#232b33)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
+h1,h2,h3{line-height:1.15;margin:0}
+h1{font-size:clamp(26px,4.2vw,42px);max-width:26ch}
+h2{font-size:clamp(21px,2.8vw,28px);margin-bottom:8px}
+h3{font-size:17px;margin-bottom:4px}
+p{margin:0 0 12px;max-width:72ch}
+.band{padding:clamp(22px,4vw,48px) max(5vw,16px)}
+.wrap{max-width:1100px;margin:0 auto}
+.top{background:light-dark(#0b3b66,#0a1f33);color:#eef5fb}
+.top p{color:#c4d7e8}
+.kicker{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:#9cc0e0;margin-bottom:10px}
+.answer{font-size:clamp(19px,2.4vw,23px);color:#fff;margin-top:14px;max-width:60ch}
+.q{background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--acc);border-radius:10px;padding:14px 16px}
+.flow{overflow-x:auto;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px;margin-top:12px}
+.flow svg{display:block;width:100%;min-width:760px;height:auto}
+figure{margin:0}figcaption{color:var(--soft);font-size:14px;margin-top:8px}
+.grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));margin-top:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
+.card ul,.card ol{margin:0;padding-left:20px}.card li{margin-bottom:6px}
+.opt{display:grid;gap:6px;margin-top:8px}
+.opt div{display:grid;grid-template-columns:22px minmax(0,1fr);gap:8px;font-size:15px}
+.opt .y{color:var(--ok);font-weight:800}.opt .x{color:var(--no);font-weight:800}
+.won{font-size:13px;font-weight:700;border-radius:6px;padding:2px 8px;background:light-dark(#dff3e8,#123825);color:var(--ok);margin-left:6px;white-space:nowrap}
+.std{counter-reset:s;list-style:none;padding:0;margin:12px 0 0;display:grid;gap:8px}
+.std li{counter-increment:s;display:grid;grid-template-columns:38px minmax(0,1fr);gap:10px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.std li::before{content:counter(s);width:30px;height:30px;border-radius:50%;background:var(--acc);color:#fff;display:grid;place-items:center;font-weight:800}
+.std li span{color:var(--soft);font-size:15px;display:block}
+.note{font-size:14px;color:var(--soft)}
+footer{background:light-dark(#0b3b66,#0a1f33);color:#c4d7e8;font-size:14px}
+footer code{color:#fff}
+</style>
+</head>
+<body>
+<header class="band top"><div class="wrap">
+<div class="kicker">Spokes · spike takeaway · SPOKE-2105</div>
+<h1>Roadmaps and takeaways: one versioned HTML page per kind, on any node, shown sealed off from everything</h1>
+<p class="answer">Any node can hold a current <b>roadmap</b> and a current <b>takeaway</b>. Agents attach them with <code>update</code>, every old version is kept, and Spokes View opens them in a sandbox that can run scripts but can't reach the network or the viewer.</p>
+</div></header>
+
+<section class="band"><div class="wrap">
+<h2>What the spike had to answer</h2>
+<div class="q">What must every agent-made roadmap show, and how should Spokes store and display these pages: which nodes, how many per node, versions, size, safety, and live or snapshot?</div>
+</div></section>
+
+<section class="band" style="background:var(--panel)"><div class="wrap">
+<h2>How a page gets from an agent to your screen</h2>
+<figure>
+<div class="flow"><svg viewBox="0 0 1000 250" role="img" aria-labelledby="ft"><title id="ft">An agent sends HTML with the update tool; Spokes stores it as a new version in the documents table; the read-only API hands it to Spokes View, which serves it in a sandboxed frame with no network access.</title>
+<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 L10 5 L0 10z" fill="var(--soft)"/></marker></defs>
+<g font-size="15" fill="var(--ink)" text-anchor="middle">
+<rect x="10" y="70" width="160" height="90" rx="12" fill="var(--track)" stroke="var(--line)"/>
+<text x="90" y="108" font-weight="700">Agent</text><text x="90" y="130" font-size="13" fill="var(--soft)">writes one HTML file</text>
+<rect x="250" y="40" width="210" height="150" rx="12" fill="var(--track)" stroke="var(--acc)" stroke-width="2"/>
+<text x="355" y="72" font-weight="700">Spokes</text>
+<text x="355" y="98" font-size="13" fill="var(--soft)">documents table</text>
+<g font-size="12"><rect x="275" y="112" width="160" height="20" rx="4" fill="var(--panel)" stroke="var(--line)"/><text x="355" y="126">roadmap v1 (kept)</text>
+<rect x="275" y="136" width="160" height="20" rx="4" fill="var(--panel)" stroke="var(--line)"/><text x="355" y="150">roadmap v2 (kept)</text>
+<rect x="275" y="160" width="160" height="20" rx="4" fill="var(--panel)" stroke="var(--acc)" stroke-width="2"/><text x="355" y="174" font-weight="700">roadmap v3 (current)</text></g>
+<rect x="540" y="70" width="170" height="90" rx="12" fill="var(--track)" stroke="var(--line)"/>
+<text x="625" y="108" font-weight="700">Spokes View</text><text x="625" y="130" font-size="13" fill="var(--soft)">button + viewer</text>
+<rect x="790" y="40" width="200" height="150" rx="12" fill="var(--panel)" stroke="var(--ok)" stroke-width="3" stroke-dasharray="7 5"/>
+<text x="890" y="80" font-weight="700">Sandboxed page</text>
+<text x="890" y="106" font-size="13" fill="var(--ok)">scripts: yes</text>
+<text x="890" y="126" font-size="13" fill="var(--no)">network: no</text>
+<text x="890" y="146" font-size="13" fill="var(--no)">reach the viewer: no</text>
+<text x="890" y="166" font-size="13" fill="var(--soft)">shows age + staleness</text>
+</g>
+<g stroke="var(--soft)" stroke-width="2.5" fill="none" marker-end="url(#ar)">
+<path d="M172 115 H245"/><path d="M462 115 H535"/><path d="M712 115 H785"/></g>
+<g font-size="12" fill="var(--soft)" text-anchor="middle"><text x="208" y="105">update</text><text x="208" y="138">document</text>
+<text x="498" y="105">read-only</text><text x="498" y="138">/api</text><text x="748" y="105">strict</text><text x="748" y="138">policy</text></g>
+</svg></div>
+<figcaption>Nothing is ever replaced: a new page is a new version. On a phone, scroll the picture sideways.</figcaption>
+</figure>
+</div></section>
+
+<section class="band"><div class="wrap">
+<h2>Options weighed</h2>
+<div class="grid">
+<div class="card"><h3>How agents attach a page <span class="won">chosen: fold in</span></h3>
+<div class="opt"><div><span class="y">✓</span><span><b>Fold into update and get.</b> The locked tool list stays as it is; no change to the invariants.</span></div>
+<div><span class="x">✗</span><span>A new <code>document</code> tool. Easier to spot, but it changes the tool list that only Brandon can change.</span></div></div></div>
+<div class="card"><h3>Which nodes, how many <span class="won">chosen: any node, one per kind</span></h3>
+<div class="opt"><div><span class="y">✓</span><span><b>Any node, one current roadmap and one current takeaway,</b> every old version kept and readable.</span></div>
+<div><span class="x">✗</span><span>Only epics and areas: projects without the epic type could not have one.</span></div>
+<div><span class="x">✗</span><span>Any number of named pages: harder for agents and the viewer to know which one matters.</span></div></div></div>
+<div class="card"><h3>Scripts in the page <span class="won">chosen: sandboxed</span></h3>
+<div class="opt"><div><span class="y">✓</span><span><b>Scripts run in a sandbox with no network</b> and no access to the viewer, so diagrams can be drawn from data.</span></div>
+<div><span class="x">✗</span><span>No scripts: safest, but every diagram would have to be drawn by hand in SVG.</span></div></div></div>
+<div class="card"><h3>Live or snapshot <span class="won">chosen: dated snapshot</span></h3>
+<div class="opt"><div><span class="y">✓</span><span><b>Snapshot</b>, with Spokes counting changes since it was written, so a stale page is obvious.</span></div>
+<div><span class="x">✗</span><span>Live data inside the page: would need the page to reach Spokes, which the sandbox forbids.</span></div></div></div>
+<div class="card"><h3>Turning the nudges off <span class="won">chosen: server setting</span></h3>
+<div class="opt"><div><span class="y">✓</span><span><b><code>SPOKES_ENCOURAGE_DOCS</code></b> on the server, shown read-only in Spokes View. The viewer stays read-only.</span></div>
+<div><span class="x">✗</span><span>A switch in Spokes View: the viewer would write to Spokes for the first time.</span></div></div></div>
+<div class="card"><h3>Size</h3>
+<p style="margin:8px 0 0">At most <b>512 KiB</b> of HTML. Your example roadmap is 16 KiB, so that is about thirty times the room a rich page needs.</p></div>
+</div>
+</div></section>
+
+<section class="band" style="background:var(--panel)"><div class="wrap">
+<h2>The roadmap standard, in eight parts</h2>
+<p class="note">Every roadmap answers at a glance: where are we, what is moving, what is left, and what needs me? Full text: <code>docs/documents.md</code> in the spokes repo, and <code>guide</code> topic <code>documents</code>.</p>
+<ol class="std">
+<li><div><b>Headline band</b><span>One plain sentence on where things stand, and 2 to 4 big numbers that prove it.</span></div></li>
+<li><div><b>The journey</b><span>An SVG route of stations: proven, built but not proven, not started, with "we are here".</span></div></li>
+<li><div><b>Milestones of provable progress</b><span>Each with the proof that makes it done, not just "coded".</span></div></li>
+<li><div><b>In flight</b><span>What is moving right now, and who has it.</span></div></li>
+<li><div><b>What's left, in order</b><span>Steps that need you stand out with a label, not colour alone.</span></div></li>
+<li><div><b>Risks and open questions</b><span>The biggest unknown first, with what would settle it.</span></div></li>
+<li><div><b>Already done</b><span>A short list, so progress shows without the history.</span></div></li>
+<li><div><b>Footer</b><span>"Snapshot of" a date, where the facts came from, the node id.</span></div></li>
+</ol>
+<div class="grid">
+<div class="card"><h3>How it must read</h3><ul>
+<li>Plain language for you, not for agents</li><li>Graphics carry the message</li><li>Light and dark, from the system theme</li><li>Readable at phone width (375 px)</li><li>Honest: untested is never drawn as done</li><li>Bespoke look per project</li></ul></div>
+<div class="card"><h3>What the sandbox means for authors</h3><ul>
+<li>One file: inline style, script, SVG, <code>data:</code> images</li><li>No CDN, no web fonts, no remote images</li><li>System fonts only (your example's web fonts would fall back)</li></ul></div>
+<div class="card"><h3>A spike takeaway instead has</h3><ul>
+<li>The answer first</li><li>What was asked</li><li>The evidence, with at least one graphic</li><li>Options weighed</li><li>What it means next</li><li>Footer with date and sources</li></ul></div>
+</div>
+</div></section>
+
+<section class="band"><div class="wrap">
+<h2>What it means next</h2>
+<div class="grid">
+<div class="card"><h3>Follow-up work</h3><ol>
+<li>SPOKE-2106: store versions; attach and read over MCP and /api</li>
+<li>SPOKE-2107 and SPOKE-2110: hints, guide topic and the switch</li>
+<li>SPOKE-2108: the View buttons and the sandboxed viewer</li>
+<li>SPOKE-2109: spikes nudged to attach a takeaway when they close</li></ol></div>
+<div class="card"><h3>Still unknown</h3><ul>
+<li>Whether phone Safari renders the sandboxed frame the same way</li>
+<li>Whether every MCP client can send a page near 512 KiB in one call</li></ul></div>
+</div>
+</div></section>
+
+<footer class="band"><div class="wrap">Snapshot of 16 December 2026, for <code>SPOKE-2105</code> (part of <code>SPOKE-2104</code>). From: the spike's notes, Brandon's four choices of 16 December, the Spokes invariants and code, and Brandon's example roadmap for SPOKE-2077.</div></footer>
+</body>
+</html>

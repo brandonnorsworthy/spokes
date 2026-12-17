@@ -98,7 +98,14 @@ HINTS
   and answer, the call that comes next; on move, a changed next step or a parent left finished; on update of refinement, what the next level needs (not at ready); on
   a search by state, how to take over a stalled task or close a finished parent. It appears
   only when the state calls for it. Follow it unless you know better; it never repeats what you just
-  did.
+  did. When document nudges are on, get also says when an epic or project has no roadmap page or
+  its roadmap is many changes behind, and closing a spike says when it has no takeaway page.
+
+DOCUMENTS
+  A node can carry one roadmap page and one takeaway page: self-contained HTML that Spokes View opens
+  behind a button. update document {kind, html, title} attaches one (a new version; older ones are
+  kept), get lists them with how many changes the subtree had since, get document: \"roadmap\" reads
+  one. Call guide with topic: \"documents\" for the standard a page must meet before you write one.
 
 SEARCHING
   Several keywords at once, as alternatives. A typed id (958, #958, SPOKE-958) puts that node first,
@@ -140,9 +147,77 @@ READING A LINE
   (matched 2 of 3: a, b), alias \"x\"  why a search hit matched; in PATH is where it sits.
   (no children), (3 dropped not shown)  end of an outline.";
 
+/// `guide` topic `documents`: the standard for roadmap and takeaway pages, and how they are
+/// stored and shown. Kept in step with `docs/documents.md`.
+pub const DOCUMENTS: &str = "\
+SPOKES GUIDE: documents (roadmap and takeaway pages)
+
+WHAT
+  roadmap   on an epic, a project with several steps, or an area: where the work stands. Refreshed as
+            it moves.
+  takeaway  on a spike, as it closes: what was found. Written once. The written answer still goes in
+            notes; the page is the version a person would rather look at.
+  One current page per kind per node. Attaching again adds a version; every older one stays readable
+  (get document: \"roadmap\", document_version: 2). A page is a dated snapshot: get shows how many
+  changes the node's subtree had since, and Spokes View shows its age and that count.
+
+HOW
+  update {id, document: {kind: \"roadmap\", html: \"<!DOCTYPE html>...\", title: optional}}
+  get {id}                          lists documents: version, date, size, changes since
+  get {id, document: \"roadmap\"}    the current HTML (document_version for an older one)
+  Limits: one whole HTML page, at most 512 KiB.
+
+THE PAGE IS SHOWN SEALED OFF
+  Spokes View opens it in a sandbox with a strict policy: inline script runs, but nothing loads from
+  the network (no CDN, no Tailwind CDN, no web fonts, no remote images, no fetch) and the page cannot
+  reach the viewer. Put everything in the one file: inline <style>, <script>, <svg>, data: images.
+  Use system fonts (system-ui, sans-serif).
+
+A ROADMAP ANSWERS AT A GLANCE: where are we, what is moving, what is left, what needs me?
+  1 Headline band: one plain sentence on where things stand, and 2 to 4 big numbers that prove it.
+  2 The journey: an inline SVG route of stations from start to finished, each proven (done and
+    tested), built but not proven, or not started, with a clear \"we are here\". Every roadmap has it.
+  3 Milestones of provable progress, each with the proof that makes it done (not just \"coded\").
+  4 In flight: what is moving right now, and who has it.
+  5 What's left, in order. Steps that need the user stand out with a label (never colour alone) and
+    say exactly what the user does.
+  6 Risks and open questions, biggest unknown first, with what would settle it.
+  7 Already done: a short list.
+  8 Footer: \"Snapshot of <date>\", where the facts came from (Spokes ids, repos), the node id.
+
+A TAKEAWAY HAS
+  The answer first (one sentence, then why); the question asked; the evidence with numbers and at
+  least one graphic; the options weighed and which won; what it means next (follow-up work with ids,
+  what is still unknown); a footer with date, sources and the node id.
+
+HOW EVERY PAGE READS
+  Plain language for the user, not for agents (ids only as small references). Graphics carry the
+  message. Light and dark from the system theme (color-scheme: light dark). Readable at 375 px wide:
+  no fixed widths, wide diagrams scroll inside their own box. Real headings, role=\"img\" and a <title>
+  on each SVG. Honest: built but untested is never drawn as done. Bespoke: each project's page may look
+  completely different, as long as it meets the above.
+
+WHEN (while document nudges are on, the default)
+  Make a roadmap when an epic, project or area gets a plan of several steps; refresh it when a milestone
+  is proven, the plan changes, or get says it is many changes behind. Attach a takeaway when a spike
+  closes. When nudges are off, make one only when the user asks.";
+
+/// The text for a `guide` topic, or the main guide when none is given.
+pub fn topic(name: Option<&str>) -> Result<&'static str, String> {
+    match name.map(|n| n.trim().to_ascii_lowercase()).as_deref() {
+        None | Some("") | Some("all") | Some("main") => Ok(GUIDE),
+        Some("documents" | "document" | "roadmap" | "roadmaps" | "takeaway" | "takeaways") => {
+            Ok(DOCUMENTS)
+        }
+        Some(other) => Err(format!(
+            "guide has no topic \"{other}\". Topics: documents (roadmap and takeaway pages). Leave topic out for the main guide."
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::GUIDE;
+    use super::{DOCUMENTS, GUIDE, topic};
 
     /// Every label a node line can carry (`format::LABELS`) is explained in the guide.
     #[test]
@@ -155,6 +230,26 @@ mod tests {
 
     /// The guide must name every refinement, type and status the server accepts, so a new
     /// value cannot ship without being explained.
+    #[test]
+    fn documents_topic_holds_the_standard() {
+        assert_eq!(topic(None).unwrap(), GUIDE);
+        assert_eq!(topic(Some("Roadmaps")).unwrap(), DOCUMENTS);
+        assert!(topic(Some("pizza")).unwrap_err().contains("documents"));
+        for part in [
+            "Headline band",
+            "journey",
+            "we are here",
+            "Milestones",
+            "What's left",
+            "Footer",
+            "512 KiB",
+            "network",
+        ] {
+            assert!(DOCUMENTS.contains(part), "documents topic misses {part}");
+        }
+        assert!(GUIDE.contains("topic: \"documents\""));
+    }
+
     #[test]
     fn explains_hints() {
         assert!(GUIDE.contains("HINTS"));

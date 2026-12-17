@@ -183,6 +183,8 @@ pub struct Detail {
     pub path: Vec<Crumb>,
     pub node: DetailNode,
     pub links: Vec<LinkView>,
+    /// Its current documents (roadmap, takeaway), without their HTML.
+    pub documents: Vec<super::documents::DocSummary>,
     pub events: Vec<Event>,
 }
 
@@ -551,7 +553,9 @@ pub fn detail(
             direction: l.direction.as_str(),
         })
         .collect();
+    let documents = super::documents::summaries(conn, id)?;
     Ok(Detail {
+        documents,
         path,
         node: DetailNode {
             node,

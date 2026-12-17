@@ -95,6 +95,23 @@ pub struct GetArgs {
     /// Skip this many outline lines, for the next page of a long outline (default 0); the "+N more" footer says which offset comes next. Notes and history print on the first page only.
     #[schemars(with = "Option<u32>")]
     pub offset: Option<NumArg>,
+    /// Return one of the node's documents instead of the outline: "roadmap" or "takeaway". The reply is a short header line, then the page's HTML.
+    pub document: Option<String>,
+    /// With document: an older version by number (default: the current one). get without document lists how many versions there are.
+    #[schemars(with = "Option<u32>")]
+    pub document_version: Option<NumArg>,
+}
+
+/// A document to attach with `update`: one self-contained HTML page.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentArg {
+    /// "roadmap" (where an epic, project or area stands) or "takeaway" (what a spike found).
+    pub kind: String,
+    /// The whole page: one self-contained HTML file (inline style, script, SVG and data: images; nothing loads from the network), at most 512 KiB. Follow guide topic "documents".
+    pub html: String,
+    /// Optional title shown above the page; defaults to the node's title.
+    pub title: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -177,6 +194,8 @@ pub struct UpdateArgs {
     pub source_append: Option<String>,
     /// Not accepted: the source can never be replaced or cleared. Use source_append.
     pub source: Option<String>,
+    /// Attach a document: {"kind": "roadmap" or "takeaway", "html": "<!DOCTYPE html>...", "title": optional}. A node keeps one current document per kind; attaching again adds a new version and every older one stays readable (get document_version).
+    pub document: Option<DocumentArg>,
     /// Your agent label, the same all session (e.g. "opus-red"). Optional; it logs who acted and renews your claim. No need to mention it to the user.
     pub agent: Option<String>,
     /// Renamed to `refinement`; taken only so that it can be refused instead of ignored.
@@ -324,6 +343,9 @@ pub struct AnswerArgs {
     pub text: String,
 }
 
-/// The guide takes no arguments.
+/// The guide's optional topic.
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct GuideArgs {}
+pub struct GuideArgs {
+    /// Leave out for the main guide. "documents": the standard for roadmap and takeaway pages, and how they are stored and shown.
+    pub topic: Option<String>,
+}

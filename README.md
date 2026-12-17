@@ -124,6 +124,7 @@ Environment variables only. The ones you're most likely to set:
 | `SPOKES_BACKUP_DIR` | unset | Turns on daily backups into this folder (keeps `SPOKES_BACKUP_KEEP`, default 14) |
 | `SPOKES_ALLOWED_HOSTS` | any | `Host` names to accept, e.g. `spokes.lan,192.168.1.10` |
 | `SPOKES_HINTS` | `1` | `0` leaves out the `Next:` hint lines |
+| `SPOKES_ENCOURAGE_DOCS` | `1` | `0` stops nudging agents to make roadmap and takeaway pages (they still work when asked for) |
 
 All of them, plus backup and restore, the read-only JSON API and development notes, are in [`docs/reference.md`](docs/reference.md).
 
@@ -132,7 +133,7 @@ All of them, plus backup and restore, the read-only JSON API and development not
 | Phase | Scope | Status |
 | --- | --- | --- |
 | M0–M4 | Tree, nested plans, ranked `next`, fuzzy search, priorities and focus, claims and questions, due dates, recurrence, deferral, backups | ✅ Done |
-| After v1 | Read-only JSON API for [Spokes View](https://github.com/brandonnorsworthy/spokes-view) ✅; links between nodes (blocks, related) ✅; auth and multiple users, notifications, semantic search | 🚧 In progress |
+| After v1 | Read-only JSON API for [Spokes View](https://github.com/brandonnorsworthy/spokes-view) ✅; links between nodes (blocks, related) ✅; roadmap and spike takeaway pages on nodes ([`docs/documents.md`](docs/documents.md)) ✅; auth and multiple users, notifications, semantic search | 🚧 In progress |
 
 The full product spec is [`docs/spec.md`](docs/spec.md).
 

@@ -212,15 +212,21 @@ pub fn update(conn: &mut Connection, args: UpdateArgs, tz: Tz) -> ToolResult {
     if args.notes_append.is_some() && append.is_none() {
         return Err("notes_append is empty. Pass the text to add.".to_string());
     }
+    let document = args
+        .document
+        .as_ref()
+        .map(super::documents::clean)
+        .transpose()?;
     if sets.is_empty()
         && args.tracked.is_none()
         && replace_notes.is_none()
         && append.is_none()
         && source_append.is_none()
         && link_spec.is_empty()
+        && document.is_none()
     {
         return Err(
-            "nothing to update. Pass at least one field (title, kind, type, refinement, tracked, ordered, priority, due, defer_until, aliases, recur, notes, notes_append, source_append, blocked_by, blocks, related, unlink). To change status use set_status; to reparent use move."
+            "nothing to update. Pass at least one field (title, kind, type, refinement, tracked, ordered, priority, due, defer_until, aliases, recur, notes, notes_append, source_append, blocked_by, blocks, related, unlink, document). To change status use set_status; to reparent use move."
                 .to_string(),
         );
     }
@@ -371,6 +377,26 @@ pub fn update(conn: &mut Connection, args: UpdateArgs, tz: Tz) -> ToolResult {
         .map_err(db_err)?;
         changed.push("source appended");
     }
+    let attached = match &document {
+        Some(doc) => {
+            let title = args.title.as_deref().map_or(node.title.clone(), |t| {
+                clean_title(t).unwrap_or_else(|_| node.title.clone())
+            });
+            let version = super::documents::attach(&tx, id, doc, &title, agent.as_deref(), &now)
+                .map_err(db_err)?;
+            let size = super::documents::size(doc.html.len() as i64);
+            Some(format!(
+                "{} v{version} attached ({size}{})",
+                doc.kind.as_str(),
+                match version {
+                    1 => String::new(),
+                    2 => "; v1 kept".to_string(),
+                    v => format!("; v1 to v{} kept", v - 1),
+                }
+            ))
+        }
+        None => None,
+    };
     tx.execute(
         "UPDATE nodes SET updated_at = ?1 WHERE id = ?2",
         params![now, id.0],
@@ -418,8 +444,12 @@ pub fn update(conn: &mut Connection, args: UpdateArgs, tz: Tz) -> ToolResult {
         notes: (old_notes_len, new_notes_len, append_len),
         source_len,
         links: &link_parts,
+        document: attached,
     };
     let mut reply = format!("Updated {id} {}: {}", after.title, diff.describe());
+    if document.as_ref().is_some_and(|d| d.loads_remote) {
+        reply.push_str("\nWarning: the page loads something from the network (a script, stylesheet, font or image by URL). Spokes View blocks every network request, so that part will be missing. Inline it instead.");
+    }
     if matches!(&args.refinement, Some(r) if !r.trim().is_empty())
         && let Some(line) = crate::hints::hint(&crate::hints::Action::Refined { node: &after })
     {
@@ -480,6 +510,8 @@ struct Diff<'a> {
     source_len: Option<usize>,
     /// What the link arguments did, one phrase each.
     links: &'a [String],
+    /// The document attached, as a phrase.
+    document: Option<String>,
 }
 
 impl Diff<'_> {
@@ -582,6 +614,9 @@ impl Diff<'_> {
             parts.push(format!("source +{n} chars"));
         }
         parts.extend(self.links.iter().cloned());
+        if let Some(d) = &self.document {
+            parts.push(d.clone());
+        }
         parts.join("; ")
     }
 }

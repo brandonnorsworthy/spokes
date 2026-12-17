@@ -31,6 +31,15 @@ async fn start_tz(db_path: &Path, tz: chrono_tz::Tz) -> Server {
 }
 
 async fn start_with(db_path: &Path, tz: chrono_tz::Tz, hints: bool) -> Server {
+    start_full(db_path, tz, hints, true).await
+}
+
+async fn start_full(
+    db_path: &Path,
+    tz: chrono_tz::Tz,
+    hints: bool,
+    encourage_docs: bool,
+) -> Server {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let config = Config {
@@ -41,6 +50,7 @@ async fn start_with(db_path: &Path, tz: chrono_tz::Tz, hints: bool) -> Server {
         tz,
         backup: None,
         hints,
+        encourage_docs,
     };
     let (stop, stopped) = oneshot::channel::<()>();
     let task = tokio::spawn(async move {
@@ -446,7 +456,8 @@ async fn tree_over_http() {
                 3. SPOKE-8 open  Add secrets\n  \
                 4. SPOKE-9 open  Push and run the deployment\n  \
                 5. SPOKE-10 open  Verify in production\n  \
-                6. SPOKE-11 open  Retro";
+                6. SPOKE-11 open  Retro\n\
+                Next: SPOKE-5 has no roadmap page. If you are planning or moving this work, make one and attach it: update document {kind: \"roadmap\", html} (guide topic: \"documents\" has the standard).";
     assert_eq!(
         no_created(&mcp.ok("get", json!({"id": "SPOKE-5"})).await),
         plan
@@ -5175,6 +5186,396 @@ async fn api_node_lists_links_and_tree_is_unchanged_over_http() {
     // The tree keeps its shape: no links key anywhere.
     let (_, tree_after) = mcp.get_path("/api/tree").await;
     assert!(!tree_before.contains("\"links\"") && !tree_after.contains("\"links\""));
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// ---- Documents (SPOKE-2104): roadmap and takeaway pages ----
+
+fn page(body: &str) -> String {
+    format!("<!DOCTYPE html><html><body>{body}</body></html>")
+}
+
+/// The number in "N change(s) since" on the line of `text` that contains `needle`.
+fn changes_in(text: &str, needle: &str) -> i64 {
+    let line = line_with(text, needle);
+    let at = line
+        .find(" change")
+        .unwrap_or_else(|| panic!("no change count in {line}"));
+    line[..at]
+        .rsplit(|c: char| !c.is_ascii_digit())
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap_or_else(|_| panic!("no number before change in {line}"))
+}
+
+async fn doc_update(mcp: &Mcp, id: &str, kind: &str, html: &str) -> String {
+    mcp.ok(
+        "update",
+        json!({"id": id, "document": {"kind": kind, "html": html}}),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn documents_over_http() {
+    let dir = temp_dir("docs");
+    let server = start(&dir.join("spokes.db")).await;
+    let mcp = Mcp::new(server.addr);
+    let id = add_node(&mcp, json!({"title": "Plan", "kind": "area"})).await;
+    let v1 = page("v1");
+    let v2 = page("v2 body");
+    let out = doc_update(&mcp, &id, "roadmap", &v1).await;
+    assert!(out.contains("roadmap v1 attached"), "{out}");
+    let out = mcp
+        .ok(
+            "update",
+            json!({"id": id, "document": {"kind": "roadmap", "html": v2, "title": "Second title"}}),
+        )
+        .await;
+    assert!(out.contains("roadmap v2 attached"), "{out}");
+    assert!(out.contains("v1 kept"), "{out}");
+
+    let get = mcp.ok("get", json!({"id": id})).await;
+    assert!(
+        get.lines()
+            .any(|l| l.starts_with("Documents: roadmap v2 of 2")),
+        "{get}"
+    );
+
+    let doc = mcp
+        .ok("get", json!({"id": id, "document": "roadmap"}))
+        .await;
+    let (first, rest) = doc.split_once('\n').unwrap();
+    assert!(first.contains("roadmap v2 of 2, current"), "{first}");
+    assert!(first.contains("Second title"), "{first}");
+    assert_eq!(rest, v2);
+
+    let doc = mcp
+        .ok(
+            "get",
+            json!({"id": id, "document": "roadmap", "document_version": 1}),
+        )
+        .await;
+    let (first, rest) = doc.split_once('\n').unwrap();
+    assert!(first.contains("v1 of 2, older"), "{first}");
+    assert_eq!(rest, v1);
+
+    let e = err(
+        &mcp,
+        "get",
+        json!({"id": id, "document": "roadmap", "document_version": 3}),
+    )
+    .await;
+    assert!(e.contains("versions 1 to 2 exist"), "{e}");
+    let e = err(&mcp, "get", json!({"id": id, "document": "takeaway"})).await;
+    assert!(e.contains("has no takeaway yet"), "{e}");
+    let e = err(&mcp, "get", json!({"id": id, "document_version": 1})).await;
+    assert!(e.contains("document_version goes with document"), "{e}");
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn document_refusals_leave_nothing_stored() {
+    let dir = temp_dir("docs-refuse");
+    let server = start(&dir.join("spokes.db")).await;
+    let mcp = Mcp::new(server.addr);
+    let id = add_node(&mcp, json!({"title": "Plan", "kind": "area"})).await;
+    let big = format!("<!DOCTYPE html>{}", "x".repeat(512 * 1024 + 10));
+    let cases = [
+        (json!({"kind": "roadmap", "html": big}), "512 KiB"),
+        (
+            json!({"kind": "roadmap", "html": "# markdown"}),
+            "whole HTML page",
+        ),
+        (json!({"kind": "slides", "html": page("x")}), "roadmap"),
+        (json!({"kind": "roadmap", "html": "  "}), "empty"),
+        (
+            json!({"kind": "roadmap", "html": page("x"), "colour": "red"}),
+            "colour",
+        ),
+    ];
+    for (document, needle) in cases {
+        let e = err(&mcp, "update", json!({"id": id, "document": document})).await;
+        assert!(e.contains(needle), "wanted {needle:?} in {e}");
+        let get = mcp.ok("get", json!({"id": id, "history": true})).await;
+        assert!(!get.contains("Documents:"), "{get}");
+        assert!(!get.contains("document"), "{get}");
+    }
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_page_that_loads_from_the_network_is_stored_with_a_warning() {
+    let dir = temp_dir("docs-remote");
+    let server = start(&dir.join("spokes.db")).await;
+    let mcp = Mcp::new(server.addr);
+    let id = add_node(&mcp, json!({"title": "Plan", "kind": "area"})).await;
+    let html = page(r#"<script src="https://cdn.tailwindcss.com"></script>"#);
+    let out = doc_update(&mcp, &id, "roadmap", &html).await;
+    assert!(out.contains("roadmap v1 attached"), "{out}");
+    assert!(
+        out.contains("Warning: the page loads something from the network"),
+        "{out}"
+    );
+    let clean = doc_update(&mcp, &id, "takeaway", &page("fine")).await;
+    assert!(!clean.contains("Warning"), "{clean}");
+    let doc = mcp
+        .ok("get", json!({"id": id, "document": "roadmap"}))
+        .await;
+    assert!(doc.ends_with(&html), "{doc}");
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_document_update_logs_an_event_and_combines_with_other_fields() {
+    let dir = temp_dir("docs-event");
+    let server = start(&dir.join("spokes.db")).await;
+    let mcp = Mcp::new(server.addr);
+    let id = add_node(&mcp, json!({"title": "Plan", "kind": "area"})).await;
+    let before = mcp.ok("get", json!({"id": id, "history": true})).await;
+    assert!(!before.contains("document"), "{before}");
+    doc_update(&mcp, &id, "roadmap", &page("only")).await;
+    let after = mcp.ok("get", json!({"id": id, "history": true})).await;
+    assert!(after.contains("document"), "{after}");
+
+    let out = mcp
+        .ok(
+            "update",
+            json!({"id": id, "notes_append": "wrote the plan", "priority": 2,
+                   "document": {"kind": "takeaway", "html": page("both")}}),
+        )
+        .await;
+    assert!(out.contains("takeaway v1 attached"), "{out}");
+    let get = mcp.ok("get", json!({"id": id, "notes": true})).await;
+    assert!(get.contains("wrote the plan"), "{get}");
+    assert!(
+        get.contains("Documents: roadmap v1") && get.contains("takeaway v1"),
+        "{get}"
+    );
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn changes_since_counts_movement_but_not_claims() {
+    let dir = temp_dir("docs-changes");
+    let server = start(&dir.join("spokes.db")).await;
+    let mcp = Mcp::new(server.addr);
+    let parent = add_node(&mcp, json!({"title": "Plan", "kind": "area"})).await;
+    let child = add_node(&mcp, json!({"title": "Step", "parent": parent})).await;
+    doc_update(&mcp, &parent, "roadmap", &page("r")).await;
+    let get = mcp.ok("get", json!({"id": parent})).await;
+    assert_eq!(changes_in(&get, "Documents:"), 0, "{get}");
+
+    // No pause: changes are counted by event order, so ones made in the same second as
+    // the attach still count.
+    mcp.ok("claim", json!({"id": child, "agent": "w"})).await;
+    mcp.ok(
+        "release",
+        json!({"id": child, "agent": "w", "note": "back"}),
+    )
+    .await;
+    let get = mcp.ok("get", json!({"id": parent})).await;
+    assert_eq!(
+        changes_in(&get, "Documents:"),
+        0,
+        "claim/release counted: {get}"
+    );
+
+    mcp.ok("update", json!({"id": child, "title": "Step renamed"}))
+        .await;
+    let get = mcp.ok("get", json!({"id": parent})).await;
+    assert_eq!(changes_in(&get, "Documents:"), 1, "{get}");
+    for n in 0..3 {
+        mcp.ok(
+            "update",
+            json!({"id": child, "notes_append": format!("change {n}")}),
+        )
+        .await;
+    }
+    let get = mcp.ok("get", json!({"id": parent})).await;
+    assert_eq!(changes_in(&get, "Documents:"), 4, "{get}");
+    let doc = mcp
+        .ok("get", json!({"id": parent, "document": "roadmap"}))
+        .await;
+    assert!(!doc.lines().next().unwrap().contains(" 0 change"), "{doc}");
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+const NO_ROADMAP: &str = "has no roadmap page";
+const NO_TAKEAWAY: &str = "finished spike with no takeaway page";
+
+/// Runs the document nudge cases against a server; `nudged` says whether the Next: lines
+/// are expected. Attaching and reading must work either way.
+async fn nudge_cases(mcp: &Mcp, nudged: bool) {
+    let expect = |text: &str, needle: &str, want: bool, what: &str| {
+        assert_eq!(text.contains(needle), want && nudged, "{what}: {text}");
+    };
+    // A task with three children.
+    let proj = add_node(
+        mcp,
+        json!({"title": "Project", "children": [{"title": "A"}, {"title": "B"}, {"title": "C"}]}),
+    )
+    .await;
+    let get = mcp.ok("get", json!({"id": proj})).await;
+    expect(&get, NO_ROADMAP, true, "task with 3 children");
+    if nudged {
+        let last = get.lines().last().unwrap();
+        assert!(
+            last.starts_with("Next: ") && last.contains(NO_ROADMAP),
+            "{get}"
+        );
+    }
+    // Fewer children: no nudge.
+    let small = add_node(mcp, json!({"title": "Small", "children": [{"title": "A"}]})).await;
+    let get = mcp.ok("get", json!({"id": small})).await;
+    assert!(!get.contains(NO_ROADMAP), "{get}");
+    // An epic with no children.
+    let epic = add_node(mcp, json!({"title": "Big idea", "type": "epic"})).await;
+    let get = mcp.ok("get", json!({"id": epic})).await;
+    expect(&get, NO_ROADMAP, true, "epic");
+    // A top-level area with three children is left alone.
+    let area = add_node(
+        mcp,
+        json!({"title": "Home", "kind": "area",
+               "children": [{"title": "A"}, {"title": "B"}, {"title": "C"}]}),
+    )
+    .await;
+    let get = mcp.ok("get", json!({"id": area})).await;
+    assert!(!get.contains(NO_ROADMAP), "{get}");
+    // Attaching works either way and clears the line.
+    let out = doc_update(mcp, &proj, "roadmap", &page("plan")).await;
+    assert!(out.contains("roadmap v1 attached"), "{out}");
+    let get = mcp.ok("get", json!({"id": proj})).await;
+    assert!(
+        !get.contains(NO_ROADMAP) && get.contains("Documents: roadmap v1"),
+        "{get}"
+    );
+    doc_update(mcp, &epic, "roadmap", &page("epic")).await;
+    let get = mcp.ok("get", json!({"id": epic})).await;
+    assert!(!get.contains(NO_ROADMAP), "{get}");
+
+    // Spikes: done without a takeaway nudges; with one it does not.
+    let bare = add_node(mcp, json!({"title": "Bare spike", "type": "spike"})).await;
+    let out = mcp
+        .ok("set_status", json!({"ids": [bare], "status": "done"}))
+        .await;
+    expect(&out, NO_TAKEAWAY, true, "spike done without takeaway");
+    let full = add_node(mcp, json!({"title": "Full spike", "type": "spike"})).await;
+    let out = doc_update(mcp, &full, "takeaway", &page("found it")).await;
+    assert!(out.contains("takeaway v1 attached"), "{out}");
+    let out = mcp
+        .ok("set_status", json!({"ids": [full], "status": "done"}))
+        .await;
+    assert!(!out.contains(NO_TAKEAWAY), "{out}");
+    let doc = mcp
+        .ok("get", json!({"id": full, "document": "takeaway"}))
+        .await;
+    assert!(doc.ends_with(&page("found it")), "{doc}");
+}
+
+#[tokio::test]
+async fn document_nudges_on_by_default_over_http() {
+    let dir = temp_dir("docs-nudge-on");
+    let server = start(&dir.join("spokes.db")).await;
+    let mcp = Mcp::new(server.addr);
+    nudge_cases(&mcp, true).await;
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn document_nudges_off_over_http() {
+    let dir = temp_dir("docs-nudge-off");
+    let server = start_full(&dir.join("spokes.db"), chrono_tz::UTC, true, false).await;
+    let mcp = Mcp::new(server.addr);
+    nudge_cases(&mcp, false).await;
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn hints_off_silences_document_nudges_over_http() {
+    let dir = temp_dir("docs-hints-off");
+    let server = start_full(&dir.join("spokes.db"), chrono_tz::UTC, false, true).await;
+    let mcp = Mcp::new(server.addr);
+    nudge_cases(&mcp, false).await;
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+async fn instructions_of(mcp: &Mcp) -> String {
+    let init = mcp
+        .rpc(
+            "initialize",
+            json!({"protocolVersion": "2025-11-25", "capabilities": {},
+                   "clientInfo": {"name": "it", "version": "1"}}),
+        )
+        .await;
+    init["result"]["instructions"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn instructions_follow_the_document_switch() {
+    let dir = temp_dir("docs-instructions");
+    let on = start_full(&dir.join("on.db"), chrono_tz::UTC, true, true).await;
+    let text = instructions_of(&Mcp::new(on.addr)).await;
+    assert!(text.contains("Make a roadmap when you plan"), "{text}");
+    on.shutdown().await;
+    let off = start_full(&dir.join("off.db"), chrono_tz::UTC, true, false).await;
+    let text = instructions_of(&Mcp::new(off.addr)).await;
+    assert!(text.contains("Make one only when the user asks"), "{text}");
+    assert!(!text.contains("Make a roadmap when you plan"), "{text}");
+    off.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn tools_list_keeps_fourteen_tools_and_documents_guide() {
+    let dir = temp_dir("docs-tools");
+    let server = start(&dir.join("spokes.db")).await;
+    let mcp = Mcp::new(server.addr);
+    let tools = mcp.rpc("tools/list", json!({})).await;
+    let tools = tools["result"]["tools"].as_array().unwrap();
+    let mut names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "add",
+            "answer",
+            "ask",
+            "claim",
+            "focus",
+            "get",
+            "guide",
+            "move",
+            "next",
+            "recent",
+            "release",
+            "search",
+            "set_status",
+            "update"
+        ]
+    );
+    let props = |name: &str| -> Value {
+        tools.iter().find(|t| t["name"] == name).unwrap()["inputSchema"]["properties"].clone()
+    };
+    assert!(props("update").get("document").is_some());
+    assert!(props("get").get("document").is_some());
+    assert!(props("get").get("document_version").is_some());
+    assert!(props("guide").get("topic").is_some());
+
+    let guide = mcp.ok("guide", json!({"topic": "documents"})).await;
+    assert!(guide.contains("A ROADMAP ANSWERS AT A GLANCE"), "{guide}");
+    let e = err(&mcp, "guide", json!({"topic": "pizza"})).await;
+    assert!(e.contains("documents"), "{e}");
     server.shutdown().await;
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -26,6 +26,10 @@ pub struct Config {
     /// `SPOKES_HINTS`: `0` (or `false`, `off`, `no`) leaves the "Next: " hint lines out of
     /// every tool reply (text the user wrote is never touched), for benchmarks and scripts that parse replies. Default on.
     pub hints: bool,
+    /// `SPOKES_ENCOURAGE_DOCS`: whether the connect instructions and hints nudge agents to make
+    /// roadmap pages and spike takeaways (SPOKE-2110). `0` (or `false`, `off`, `no`) turns the
+    /// nudges off; documents still work when asked for. Default on.
+    pub encourage_docs: bool,
 }
 
 /// The in-process backup timer (the one scheduled job in spokes).
@@ -100,14 +104,18 @@ impl Config {
                 })
             }
         };
-        let hints = match get("SPOKES_HINTS") {
-            None => true,
-            Some(v) => match v.trim().to_ascii_lowercase().as_str() {
-                "1" | "true" | "on" | "yes" => true,
-                "0" | "false" | "off" | "no" => false,
-                _ => anyhow::bail!("SPOKES_HINTS '{v}' must be 1 or 0 (on or off)"),
-            },
+        let switch = |name: &str| -> anyhow::Result<bool> {
+            match get(name) {
+                None => Ok(true),
+                Some(v) => match v.trim().to_ascii_lowercase().as_str() {
+                    "1" | "true" | "on" | "yes" => Ok(true),
+                    "0" | "false" | "off" | "no" => Ok(false),
+                    _ => anyhow::bail!("{name} '{v}' must be 1 or 0 (on or off)"),
+                },
+            }
         };
+        let hints = switch("SPOKES_HINTS")?;
+        let encourage_docs = switch("SPOKES_ENCOURAGE_DOCS")?;
         Ok(Config {
             bind,
             db_path,
@@ -116,6 +124,7 @@ impl Config {
             tz,
             backup,
             hints,
+            encourage_docs,
         })
     }
 }

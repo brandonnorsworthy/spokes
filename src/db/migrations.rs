@@ -100,6 +100,24 @@ const STEPS: &[Step] = &[
      CREATE INDEX links_from ON links(from_id);
      CREATE INDEX links_to   ON links(to_id);",
     ),
+    // 9: documents (SPOKE-2104): one self-contained HTML page per kind (roadmap, takeaway) on a
+    // node, versioned. A new page is a new row with the next version; rows are never changed
+    // or removed. A 0.42.x server refuses a database at this version, so a rollback restores a
+    // backup.
+    Step::Sql(
+        "CREATE TABLE documents (
+       id         INTEGER PRIMARY KEY AUTOINCREMENT,
+       node_id    INTEGER NOT NULL REFERENCES nodes(id),
+       kind       TEXT NOT NULL CHECK (kind IN ('roadmap','takeaway')),
+       version    INTEGER NOT NULL CHECK (version >= 1),
+       title      TEXT NOT NULL,
+       html       TEXT NOT NULL,
+       created_at TEXT NOT NULL,
+       agent      TEXT,
+       event_id   INTEGER NOT NULL REFERENCES events(id),
+       UNIQUE (node_id, kind, version)
+     );",
+    ),
 ];
 
 fn search_index(tx: &Transaction<'_>) -> rusqlite::Result<()> {
@@ -333,5 +351,52 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    /// A schema-8 database gains an empty `documents` table that refuses unknown kinds and
+    /// a second row with the same version, and keeps every row.
+    #[test]
+    fn step_nine_adds_documents_and_keeps_rows() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        apply_to(&mut conn, 8).unwrap();
+        conn.execute_batch(
+            "INSERT INTO nodes (id, parent_id, position, kind, title, created_at, updated_at, touched_at)
+             VALUES (1, NULL, 'a', 'area', 'To do', 't', 't', 't'),
+                    (2, 1, 'a', 'task', 'A', 't', 't', 't');
+             INSERT INTO events (node_id, at, type, detail) VALUES (2, 't', 'created', 'A');
+             INSERT INTO links (from_id, to_id, type, created_at) VALUES (2, 1, 'related', 't');",
+        )
+        .unwrap();
+        apply(&mut conn).unwrap();
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, latest());
+        assert!(version >= 9);
+        let rows = |table: &str| -> i64 {
+            conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(
+            (
+                rows("nodes"),
+                rows("events"),
+                rows("links"),
+                rows("documents")
+            ),
+            (2, 1, 1, 0)
+        );
+        let insert = |kind: &str, version: i64| {
+            conn.execute(
+                "INSERT INTO documents (node_id, kind, version, title, html, created_at, event_id)
+                 VALUES (2, ?1, ?2, 'A', '<html></html>', 't', 1)",
+                rusqlite::params![kind, version],
+            )
+        };
+        insert("roadmap", 1).unwrap();
+        insert("takeaway", 1).unwrap();
+        assert!(insert("roadmap", 1).is_err(), "same version twice");
+        assert!(insert("slides", 1).is_err(), "unknown kind");
+        assert!(insert("roadmap", 0).is_err(), "version starts at 1");
     }
 }
