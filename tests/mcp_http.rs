@@ -5148,12 +5148,19 @@ async fn add_takes_blocked_by_and_related_over_http() {
 }
 
 #[tokio::test]
-async fn api_node_lists_links_and_tree_is_unchanged_over_http() {
+async fn api_node_and_tree_list_links_over_http() {
     let dir = temp_dir("links-api");
     let server = start(&dir.join("spokes.db")).await;
     let mcp = Mcp::new(server.addr);
     links_fixture(&mcp).await;
-    let (_, tree_before) = mcp.get_path("/api/tree").await;
+    // Every tree node has its own links (0.45.0), so a viewer can draw them.
+    let tree_links = async |id: i64| {
+        let (_, body) = mcp.get_path("/api/tree").await;
+        let v: Value = serde_json::from_str(&body).unwrap();
+        let nodes = v["nodes"].as_array().unwrap();
+        nodes.iter().find(|n| n["id"] == id).unwrap()["links"].clone()
+    };
+    assert_eq!(tree_links(4).await, json!([]));
     mcp.ok(
         "update",
         json!({"id": 4, "blocked_by": [3], "related": [5]}),
@@ -5165,15 +5172,16 @@ async fn api_node_lists_links_and_tree_is_unchanged_over_http() {
     assert_eq!(
         v["links"],
         json!([
-            {"id": 3, "title": "Migrate LibreChat", "status": "open", "type": "blocks", "direction": "blocked_by"},
-            {"id": 5, "title": "Other", "status": "open", "type": "related", "direction": "related"}
+            {"id": 3, "title": "Migrate LibreChat", "status": "open", "type": "blocks", "direction": "blocked_by", "path": [1, 2]},
+            {"id": 5, "title": "Other", "status": "open", "type": "related", "direction": "related", "path": [1, 2]}
         ])
     );
+    assert_eq!(tree_links(4).await, v["links"]);
     let (_, body) = mcp.get_path("/api/nodes/SPOKE-3").await;
     let v: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(
         v["links"],
-        json!([{"id": 4, "title": "Chat server", "status": "open", "type": "blocks", "direction": "blocks"}])
+        json!([{"id": 4, "title": "Chat server", "status": "open", "type": "blocks", "direction": "blocks", "path": [1, 2]}])
     );
     let (_, body) = mcp.get_path("/api/nodes/SPOKE-2").await;
     let v: Value = serde_json::from_str(&body).unwrap();
@@ -5183,9 +5191,7 @@ async fn api_node_lists_links_and_tree_is_unchanged_over_http() {
     let (_, body) = mcp.get_path("/api/nodes/SPOKE-4").await;
     let v: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v["links"], json!([]));
-    // The tree keeps its shape: no links key anywhere.
-    let (_, tree_after) = mcp.get_path("/api/tree").await;
-    assert!(!tree_before.contains("\"links\"") && !tree_after.contains("\"links\""));
+    assert_eq!(tree_links(4).await, json!([]));
     server.shutdown().await;
     let _ = std::fs::remove_dir_all(dir);
 }

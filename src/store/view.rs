@@ -19,6 +19,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
 use super::focus::focus_numbers;
+use super::links::Direction;
 use super::{NODE_COLS, ancestors, db_err, load, node_from_row};
 use crate::format::{is_unplanned, parse_date};
 use crate::model::{DEFAULT_USER, Node, NodeId, Status};
@@ -115,6 +116,10 @@ pub struct ViewNode {
     /// (0.44.0) A roadmap / takeaway page is attached; `/api/nodes/{id}` lists them.
     pub has_roadmap: bool,
     pub has_takeaway: bool,
+    /// (0.45.0) Unfinished, with an unfinished blocker on itself or on an ancestor.
+    pub blocked: bool,
+    /// (0.45.0) Its own active links, oldest first.
+    pub links: Vec<LinkView>,
     pub unplanned: bool,
     pub is_step: bool,
     pub is_next: bool,
@@ -168,7 +173,7 @@ pub struct DetailNode {
 }
 
 /// One active link of a node, seen from it: the node at the other end and how it relates.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct LinkView {
     pub id: i64,
     pub title: String,
@@ -178,6 +183,9 @@ pub struct LinkView {
     pub kind: &'static str,
     /// `blocked_by` (that node blocks this one), `blocks` (this one blocks that) or `related`.
     pub direction: &'static str,
+    /// (0.45.0) The ids above that node, from the root down, so a viewer can place it in a
+    /// branch it has not loaded.
+    pub path: Vec<i64>,
 }
 
 /// One node in detail: the node and notes, its breadcrumb, its active links and its last events.
@@ -443,6 +451,7 @@ pub fn slice(conn: &Connection, q: SliceQuery, today: NaiveDate, now: &str) -> V
         })
         .collect();
     let focus = focus_numbers(conn)?;
+    let mut links = all_links(conn)?;
 
     // The actionable step of each emitted parent, as `get` marks `<- next`.
     let mut next_of: HashMap<i64, Option<i64>> = HashMap::new();
@@ -480,6 +489,7 @@ pub fn slice(conn: &Connection, q: SliceQuery, today: NaiveDate, now: &str) -> V
                 effective,
                 focus: focus.get(&NodeId(*id)).copied(),
                 is_next,
+                links: links.remove(id).unwrap_or_default(),
                 child_count,
                 descendant_count: descendants.get(id).copied().unwrap_or(0),
                 closed_child_count: all.iter().filter(|k| k.status.is_closed()).count(),
@@ -545,17 +555,7 @@ pub fn detail(
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
-    let links = super::links::active_links(conn, id)
-        .map_err(rusqlite::Error::InvalidParameterName)?
-        .into_iter()
-        .map(|l| LinkView {
-            id: l.id.0,
-            title: l.title,
-            status: l.status.as_str(),
-            kind: l.direction.kind(),
-            direction: l.direction.as_str(),
-        })
-        .collect();
+    let links = node.links.clone();
     let documents = super::documents::summaries(conn, id)?;
     Ok(Detail {
         documents,
@@ -740,6 +740,7 @@ pub fn history(
         })
         .collect();
     let focus = focus_numbers(conn)?;
+    let mut links = all_links(conn)?;
 
     let mut next_of: HashMap<i64, Option<i64>> = HashMap::new();
     if let Some(parent) = above.last() {
@@ -773,6 +774,7 @@ pub fn history(
                 effective,
                 focus: focus.get(&NodeId(*id)).copied(),
                 is_next,
+                links: links.remove(id).unwrap_or_default(),
                 child_count: all.len(),
                 descendant_count: descendants.get(id).copied().unwrap_or(0),
                 closed_child_count: all.iter().filter(|k| k.status.is_closed()).count(),
@@ -833,11 +835,71 @@ fn deferred(defer_until: Option<&str>, today: NaiveDate) -> bool {
     defer_until.and_then(parse_date).is_some_and(|d| d > today)
 }
 
+/// Every active link, by the node it is seen from (so each link is listed at both ends),
+/// oldest first.
+fn all_links(conn: &Connection) -> rusqlite::Result<HashMap<i64, Vec<LinkView>>> {
+    // The parent of every linked node and of everything above one.
+    let mut stmt = conn.prepare_cached(
+        "WITH RECURSIVE up(id) AS (
+           SELECT from_id FROM links WHERE removed_at IS NULL
+           UNION
+           SELECT to_id FROM links WHERE removed_at IS NULL
+           UNION
+           SELECT n.parent_id FROM up JOIN nodes n ON n.id = up.id WHERE n.parent_id IS NOT NULL
+         )
+         SELECT n.id, n.parent_id FROM up JOIN nodes n ON n.id = up.id",
+    )?;
+    let parents: HashMap<i64, Option<i64>> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let path = |id: i64| {
+        let mut up = Vec::new();
+        let mut at = parents.get(&id).copied().flatten();
+        while let Some(p) = at {
+            up.push(p);
+            at = parents.get(&p).copied().flatten();
+        }
+        up.reverse();
+        up
+    };
+    let mut stmt = conn.prepare_cached(
+        "SELECT l.type, l.from_id, a.title, a.status, l.to_id, b.title, b.status
+           FROM links l JOIN nodes a ON a.id = l.from_id JOIN nodes b ON b.id = l.to_id
+          WHERE l.removed_at IS NULL ORDER BY l.id",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut out: HashMap<i64, Vec<LinkView>> = HashMap::new();
+    while let Some(r) = rows.next()? {
+        let kind: String = r.get(0)?;
+        let (from, to): (i64, i64) = (r.get(1)?, r.get(4)?);
+        let (seen_from, seen_to) = if kind == "related" {
+            (Direction::Related, Direction::Related)
+        } else {
+            (Direction::Blocks, Direction::BlockedBy)
+        };
+        for (me, other, title, status, direction) in
+            [(from, to, 5, 6, seen_from), (to, from, 2, 3, seen_to)]
+        {
+            let status: String = r.get(status)?;
+            out.entry(me).or_default().push(LinkView {
+                id: other,
+                title: r.get(title)?,
+                status: status.parse().unwrap_or(Status::Open).as_str(),
+                kind: direction.kind(),
+                direction: direction.as_str(),
+                path: path(other),
+            });
+        }
+    }
+    Ok(out)
+}
+
 /// What a node's JSON needs beyond its own row.
 struct ViewCounts {
     effective: Option<i64>,
     focus: Option<usize>,
     is_next: bool,
+    links: Vec<LinkView>,
     child_count: usize,
     descendant_count: usize,
     closed_child_count: usize,
@@ -880,6 +942,8 @@ fn view_node(n: Node, c: ViewCounts, today: NaiveDate, now: &str) -> ViewNode {
         has_notes: n.has_notes,
         has_roadmap: n.has_roadmap,
         has_takeaway: n.has_takeaway,
+        blocked: n.blocked,
+        links: c.links,
         has_source: n.has_source,
         unplanned,
         is_step: n.is_step,

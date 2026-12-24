@@ -41,6 +41,23 @@ async fn start_docs(
     allowed_origins: Vec<String>,
     encourage_docs: bool,
 ) -> Server {
+    start_full(
+        db_path,
+        allowed_hosts,
+        allowed_origins,
+        encourage_docs,
+        true,
+    )
+    .await
+}
+
+async fn start_full(
+    db_path: &Path,
+    allowed_hosts: Option<Vec<String>>,
+    allowed_origins: Vec<String>,
+    encourage_docs: bool,
+    hints: bool,
+) -> Server {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let config = Config {
@@ -50,7 +67,7 @@ async fn start_docs(
         allowed_origins,
         tz: chrono_tz::UTC,
         backup: None,
-        hints: true,
+        hints,
         encourage_docs,
     };
     let (stop, stopped) = oneshot::channel::<()>();
@@ -2223,6 +2240,234 @@ async fn info_reports_schema_and_document_switch() {
     let v = Mcp::new(server.addr).j("/api/info").await;
     assert_eq!(v["encourage_documents"], false);
     assert_eq!(v["schema"], 9);
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn enc(v: &Value) -> String {
+    v.to_string()
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn tools_lists_all_fourteen_with_read_only_flags() {
+    let dir = temp_dir("tools-list");
+    let server = start(&dir.join("spokes.db")).await;
+    let m = Mcp::new(server.addr);
+    let v = m.j("/api/tools").await;
+    assert!(v["rev"].is_i64() && v["today"].is_string() && v["version"].is_string());
+    assert!(!v["instructions"].as_str().unwrap().is_empty());
+    assert_eq!(v["instructions"], spokes::tools::instructions(true));
+    let tools = v["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 14);
+    let listed = m.rpc("tools/list", json!({})).await;
+    let listed = listed["result"]["tools"].as_array().unwrap();
+    assert_eq!(listed.len(), 14);
+    let mut read_only = Vec::new();
+    for (t, l) in tools.iter().zip(listed) {
+        assert_eq!(t["name"], l["name"], "same order as tools/list");
+        assert_eq!(t["description"], l["description"]);
+        assert_eq!(t["input_schema"], l["inputSchema"]);
+        assert!(!t["description"].as_str().unwrap().is_empty());
+        assert!(t["input_schema"].is_object());
+        if t["read_only"] == true {
+            read_only.push(t["name"].as_str().unwrap().to_string());
+        }
+    }
+    read_only.sort();
+    assert_eq!(read_only, ["get", "guide", "next", "recent", "search"]);
+    assert_eq!(
+        m.get("/api/tools?x=1", &[]).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+async fn parity(hints: bool, name: &str) {
+    let dir = temp_dir(name);
+    let path = dir.join("spokes.db");
+    let server = start_full(&path, None, Vec::new(), true, hints).await;
+    let m = Mcp::new(server.addr);
+    m.add(
+        None,
+        json!({"title": "Garden", "kind": "area", "children": [
+            {"title": "Plant tomatoes", "notes": "in May"},
+            {"title": "Fix fence"}]}),
+    )
+    .await;
+    let id = sid(id_of(&path, "Plant tomatoes"));
+    let area = sid(id_of(&path, "Garden"));
+    let cases = [
+        ("next", json!({"limit": 5})),
+        ("next", json!({"scope": area})),
+        ("get", json!({"id": id})),
+        ("get", json!({"id": id, "notes": true})),
+        ("search", json!({"query": "tomatoes"})),
+        ("recent", json!({"limit": 3})),
+        ("guide", json!({})),
+        ("guide", json!({"topic": "documents"})),
+    ];
+    for (tool, args) in cases {
+        let r = m.j(&format!("/api/tools/{tool}?args={}", enc(&args))).await;
+        let (text, is_error) = m.call(tool, args.clone()).await;
+        assert_eq!(r["text"], text, "{tool} {args}");
+        assert_eq!(r["is_error"], is_error);
+        assert_eq!(r["tool"], tool);
+        assert_eq!(r["args"], args);
+        assert!(r["rev"].is_i64());
+    }
+    let next = m.j("/api/tools/next").await;
+    assert_eq!(next["args"], json!({}));
+    assert_eq!(next["text"].as_str().unwrap().contains("Next: "), hints);
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn tool_replies_match_mcp_with_hints() {
+    parity(true, "tools-parity-on").await;
+}
+
+#[tokio::test]
+async fn tool_replies_match_mcp_without_hints() {
+    parity(false, "tools-parity-off").await;
+}
+
+#[tokio::test]
+async fn tool_route_refuses_writes_and_bad_arguments() {
+    let dir = temp_dir("tools-refuse");
+    let path = dir.join("spokes.db");
+    let server = start(&path).await;
+    let m = Mcp::new(server.addr);
+    m.add(None, json!({"title": "Alpha", "kind": "area"})).await;
+    for name in ["add", "update", "set_status", "move", "nope"] {
+        let r = m.get(&format!("/api/tools/{name}?args=%7B%7D"), &[]).await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{name}");
+        let msg = r.json()["error"].as_str().unwrap().to_string();
+        assert!(msg.contains("next, get, search, recent, guide"), "{msg}");
+    }
+    for q in [
+        "args=%5B1%5D",
+        "args=3",
+        "args=%7Bnot",
+        "args=%7B%22limit%22%3A%5B1%5D%7D",
+        "extra=1",
+    ] {
+        let r = m.get(&format!("/api/tools/next?{q}"), &[]).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{q}: {:?}", r.body);
+        assert!(r.json()["error"].is_string());
+    }
+    let big = format!("%7B%22query%22%3A%22{}%22%7D", "a".repeat(4100));
+    let r = m.get(&format!("/api/tools/search?args={big}"), &[]).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+
+    let r = m
+        .get(
+            "/api/tools/get?args=%7B%22id%22%3A%22SPOKE-99999%22%7D",
+            &[],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    let v = r.json();
+    assert_eq!(v["is_error"], true);
+    assert!(!v["text"].as_str().unwrap().is_empty());
+
+    // ETag: different args never share a tag, and a repeat is a 304.
+    let a = m
+        .get("/api/tools/next?args=%7B%22limit%22%3A1%7D", &[])
+        .await;
+    let b = m
+        .get("/api/tools/next?args=%7B%22limit%22%3A2%7D", &[])
+        .await;
+    assert_ne!(a.etag(), b.etag());
+    let again = m
+        .get(
+            "/api/tools/next?args=%7B%22limit%22%3A1%7D",
+            &[("if-none-match", &a.etag())],
+        )
+        .await;
+    assert_eq!(again.status, StatusCode::NOT_MODIFIED);
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn nodes_carry_blocked_and_links() {
+    let dir = temp_dir("link-flags");
+    let path = dir.join("spokes.db");
+    let server = start(&path).await;
+    let m = Mcp::new(server.addr);
+    m.add(
+        None,
+        json!({"title": "Gate", "children": [{"title": "Part under gate"}]}),
+    )
+    .await;
+    m.add(None, json!({"title": "Blocker"})).await;
+    m.add(None, json!({"title": "Friend"})).await;
+    let gate = id_of(&path, "Gate");
+    let part = id_of(&path, "Part under gate");
+    let blocker = id_of(&path, "Blocker");
+    let friend = id_of(&path, "Friend");
+    let flags = |v: &Value, id: i64| {
+        let n = v["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == id)
+            .unwrap_or_else(|| panic!("{id} missing: {v}"));
+        (
+            n["blocked"].clone(),
+            json!(n["links"].as_array().unwrap().len()),
+        )
+    };
+
+    let v = m.j("/api/tree").await;
+    assert_eq!(flags(&v, gate), (json!(false), json!(0)));
+
+    m.call(
+        "update",
+        json!({"id": sid(gate), "blocked_by": [sid(blocker)], "related": [sid(friend)]}),
+    )
+    .await;
+    for url in ["/api/tree", "/api/history"] {
+        let v = m.j(url).await;
+        assert_eq!(flags(&v, gate), (json!(true), json!(2)), "{url}");
+        // Blocked through its parent, with no link of its own.
+        assert_eq!(flags(&v, part), (json!(true), json!(0)), "{url}");
+        assert_eq!(flags(&v, blocker), (json!(false), json!(1)), "{url}");
+        assert_eq!(flags(&v, friend), (json!(false), json!(1)), "{url}");
+    }
+    let v = m.j(&format!("/api/nodes/{gate}")).await;
+    assert_eq!(v["node"]["blocked"], true, "{v}");
+    assert_eq!(v["links"].as_array().unwrap().len(), 2, "{v}");
+    assert_eq!(v["links"], v["node"]["links"], "{v}");
+    assert_eq!(v["links"][0]["direction"], "blocked_by", "{v}");
+    assert_eq!(v["links"][0]["path"], json!([1]), "{v}");
+    // The other end sees it the other way round.
+    let b = m.j(&format!("/api/nodes/{blocker}")).await;
+    assert_eq!(b["links"][0]["direction"], "blocks", "{b}");
+    assert_eq!(b["links"][0]["id"], gate, "{b}");
+
+    // A finished blocker no longer blocks, but the link stays.
+    m.call("set_status", json!({"id": sid(blocker), "status": "done"}))
+        .await;
+    let v = m.j("/api/tree").await;
+    assert_eq!(flags(&v, gate), (json!(false), json!(2)));
+
+    m.call("update", json!({"id": sid(gate), "unlink": [sid(friend)]}))
+        .await;
+    let v = m.j("/api/tree").await;
+    assert_eq!(flags(&v, gate), (json!(false), json!(1)));
+    assert_eq!(flags(&v, friend), (json!(false), json!(0)));
     server.shutdown().await;
     let _ = std::fs::remove_dir_all(dir);
 }
