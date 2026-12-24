@@ -13,6 +13,11 @@
 //!   newest first, without the HTML.
 //! - `GET /api/nodes/{id}/documents/{kind}/{version|latest}`: one version with its HTML.
 //! - `GET /api/info`: the server version, schema version and whether document nudges are on.
+//! - `GET /api/tools`: the MCP connect instructions and all fourteen tools exactly as `tools/list`
+//!   advertises them, each marked `read_only` or not.
+//! - `GET /api/tools/{name}?args=<JSON object>`: runs one read tool (`next`, `get`, `search`,
+//!   `recent`, `guide`) on the read-only connection and returns the exact reply text a model
+//!   would get, so the view can show it.
 //!
 //! It reads through its own read-only SQLite connection (WAL lets it read while MCP
 //! writes), so it can neither write nor hold the MCP connection's lock. Responses carry
@@ -55,6 +60,8 @@ struct Api {
     allowed_origins: Vec<String>,
     /// `SPOKES_ENCOURAGE_DOCS`, reported by `/api/info`.
     encourage_docs: bool,
+    /// `SPOKES_HINTS`, applied to `/api/tools/{name}` replies as on MCP.
+    hints: bool,
     /// Differs on every start, so a tag never survives a restart (or a restore).
     boot: String,
 }
@@ -75,6 +82,7 @@ pub fn router(config: &Config) -> anyhow::Result<Router> {
         allowed_hosts: config.allowed_hosts.clone(),
         allowed_origins: config.allowed_origins.clone(),
         encourage_docs: config.encourage_docs,
+        hints: config.hints,
         boot,
     };
     Ok(Router::new()
@@ -86,10 +94,12 @@ pub fn router(config: &Config) -> anyhow::Result<Router> {
         .route("/nodes/{id}/documents/{kind}", get(document_versions))
         .route("/nodes/{id}/documents/{kind}/{version}", get(document))
         .route("/info", get(info))
+        .route("/tools", get(tools))
+        .route("/tools/{name}", get(run_tool))
         .fallback(|| async {
             error(
                 StatusCode::NOT_FOUND,
-                "no such endpoint; use /api/tree, /api/nodes/{id}, /api/nodes/{id}/documents/{kind}[/{version}], /api/history, /api/search, /api/tracked or /api/info",
+                "no such endpoint; use /api/tree, /api/nodes/{id}, /api/nodes/{id}/documents/{kind}[/{version}], /api/history, /api/search, /api/tracked, /api/tools, /api/tools/{name} or /api/info",
             )
         })
         .method_not_allowed_fallback(|| async {
@@ -477,6 +487,156 @@ async fn info(
             })
         },
     )
+    .await)
+}
+
+/// The tools a model can run through `/api/tools/{name}`: the MCP's read-only ones.
+const READ_TOOLS: [&str; 5] = ["next", "get", "search", "recent", "guide"];
+
+/// Largest accepted `args` value, in bytes.
+const MAX_TOOL_ARGS: usize = 4096;
+
+#[derive(Serialize)]
+struct ToolInfo {
+    name: String,
+    description: String,
+    input_schema: serde_json::Value,
+    read_only: bool,
+}
+
+#[derive(Serialize)]
+struct ToolsBody {
+    #[serde(flatten)]
+    meta: Meta,
+    instructions: String,
+    tools: Vec<ToolInfo>,
+}
+
+async fn tools(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Result<Response, ApiError> {
+    params(query, &[])?;
+    let encourage = api.encourage_docs;
+    Ok(respond(
+        api,
+        headers,
+        format!("t.{}", u8::from(encourage)),
+        move |_conn, meta, _today, _now| {
+            let tools = crate::tools::Spokes::router()
+                .list_all()
+                .into_iter()
+                .map(|t| ToolInfo {
+                    read_only: READ_TOOLS.contains(&t.name.as_ref()),
+                    name: t.name.to_string(),
+                    description: t.description.map(|d| d.to_string()).unwrap_or_default(),
+                    input_schema: serde_json::Value::Object((*t.input_schema).clone()),
+                })
+                .collect();
+            Ok(ToolsBody {
+                meta,
+                instructions: crate::tools::instructions(encourage),
+                tools,
+            })
+        },
+    )
+    .await)
+}
+
+#[derive(Serialize)]
+struct ToolRunBody {
+    #[serde(flatten)]
+    meta: Meta,
+    tool: String,
+    args: serde_json::Value,
+    text: String,
+    is_error: bool,
+}
+
+/// Deserializes `args` into a tool's argument struct, as the MCP would.
+fn tool_args<T: serde::de::DeserializeOwned>(args: &serde_json::Value) -> Result<T, ApiError> {
+    serde_json::from_value(args.clone()).map_err(|e| bad(format!("bad args: {e}")))
+}
+
+async fn run_tool(
+    State(api): State<Api>,
+    UrlPath(name): UrlPath<String>,
+    headers: HeaderMap,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Result<Response, ApiError> {
+    use crate::tools::args::{GetArgs, GuideArgs, NextArgs, RecentArgs, SearchArgs};
+    let p = params(query, &["args"])?;
+    if !READ_TOOLS.contains(&name.as_str()) {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            format!(
+                "only the read tools ({}) can run here; Spokes View is read-only. '{name}' is not one of them",
+                READ_TOOLS.join(", ")
+            ),
+        ));
+    }
+    let raw = p.get("args").map(String::as_str).unwrap_or("{}");
+    if raw.len() > MAX_TOOL_ARGS {
+        return Err(bad(format!("args is over {MAX_TOOL_ARGS} bytes")));
+    }
+    let args: serde_json::Value =
+        serde_json::from_str(raw).map_err(|e| bad(format!("args is not valid JSON: {e}")))?;
+    if !args.is_object() {
+        return Err(bad("args must be a JSON object"));
+    }
+    // Checked up front so a bad argument is a 400, not a tool error.
+    match name.as_str() {
+        "next" => drop(tool_args::<NextArgs>(&args)?),
+        "get" => drop(tool_args::<GetArgs>(&args)?),
+        "search" => drop(tool_args::<SearchArgs>(&args)?),
+        "recent" => drop(tool_args::<RecentArgs>(&args)?),
+        _ => drop(tool_args::<GuideArgs>(&args)?),
+    }
+    let (hints, encourage, tz) = (api.hints, api.encourage_docs, api.tz);
+    let tag = format!("x.{name}.{}.{}", u8::from(hints), u8::from(encourage));
+    let tag = format!("{tag}.{}", args);
+    let tag: String = tag
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() {
+                (b as char).to_string()
+            } else {
+                format!("_{b:02x}")
+            }
+        })
+        .collect();
+    Ok(respond(api, headers, tag, move |conn, meta, today, _now| {
+        let reply = crate::hints::with_enabled(hints, || {
+            crate::hints::with_encourage(encourage, || match name.as_str() {
+                "next" => {
+                    crate::store::next(conn, tool_args(&args).map_err(|_| "bad args")?, today)
+                }
+                "get" => crate::store::get(conn, tool_args(&args).map_err(|_| "bad args")?, tz),
+                "search" => {
+                    crate::store::search(conn, tool_args(&args).map_err(|_| "bad args")?, today, tz)
+                }
+                "recent" => {
+                    crate::store::recent(conn, tool_args(&args).map_err(|_| "bad args")?, tz)
+                }
+                _ => {
+                    let a: GuideArgs = tool_args(&args).map_err(|_| "bad args")?;
+                    crate::guide::topic(a.topic.as_deref()).map(str::to_string)
+                }
+            })
+        });
+        let (text, is_error) = match reply {
+            Ok(t) => (t, false),
+            Err(t) => (t, true),
+        };
+        Ok(ToolRunBody {
+            meta,
+            tool: name,
+            args,
+            text,
+            is_error,
+        })
+    })
     .await)
 }
 
